@@ -12,12 +12,12 @@ jobs:
           mkdir -p src
           cat > mod.json <<'EOF_MOD'
           {
-          	"geode": "4.0.0",
+          	"geode": "6.1.0",
           	"gd": {
-          		"win": "2.2074",
-          		"android": "2.2074",
-          		"mac": "2.2074",
-          		"ios": "2.2074"
+          		"win": "*",
+          		"android": "*",
+          		"mac": "*",
+          		"ios": "*"
           	},
           	"id": "yourname.quickdecor",
           	"name": "Quick Decor",
@@ -174,4 +174,3 @@ jobs:
       - uses: geode-sdk/build-geode-mod@main
         with:
           target: Android64
-          
