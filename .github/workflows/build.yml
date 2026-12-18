@@ -1,0 +1,177 @@
+name: Build Mod
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create mod files
+        run: |
+          mkdir -p src
+          cat > mod.json <<'EOF_MOD'
+          {
+          	"geode": "4.0.0",
+          	"gd": {
+          		"win": "2.2074",
+          		"android": "2.2074",
+          		"mac": "2.2074",
+          		"ios": "2.2074"
+          	},
+          	"id": "yourname.quickdecor",
+          	"name": "Quick Decor",
+          	"version": "v1.0.0",
+          	"developer": "yourname",
+          	"description": "Выдели объекты и нажми Decor: мод быстро оформит их в выбранном стиле (Hell, Rusty Space).",
+          	"tags": ["editor", "utility"]
+          }
+          EOF_MOD
+          cat > CMakeLists.txt <<'EOF_CMAKE'
+          cmake_minimum_required(VERSION 3.21)
+          set(CMAKE_CXX_STANDARD 20)
+          set(CMAKE_CXX_STANDARD_REQUIRED ON)
+          set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64")
+          set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+
+          project(QuickDecor VERSION 1.0.0)
+
+          file(GLOB SOURCES src/*.cpp)
+          add_library(${PROJECT_NAME} SHARED ${SOURCES})
+
+          if (NOT DEFINED ENV{GEODE_SDK})
+          	message(FATAL_ERROR "Unable to find Geode SDK! Define GEODE_SDK env variable.")
+          endif()
+          add_subdirectory($ENV{GEODE_SDK} ${CMAKE_CURRENT_BINARY_DIR}/geode)
+          setup_geode_mod(${PROJECT_NAME})
+          EOF_CMAKE
+          cat > src/main.cpp <<'EOF_SRC'
+          #include <Geode/Geode.hpp>
+          #include <Geode/modify/EditorUI.hpp>
+          #include <random>
+
+          using namespace geode::prelude;
+
+          // ---------- Стили ----------
+          // ВАЖНО: ID объектов и цветов подправь под свой вкус (см. редактор GD).
+          struct DecorStyle {
+          	const char* name;
+          	std::vector<int> objectIDs;  // чем декорируем
+          	int colorChannel;            // цветовой канал (0 = не трогать)
+          	float minScale, maxScale;
+          	int density;                 // сколько штук на объект
+          };
+
+          static const std::vector<DecorStyle> STYLES = {
+          	{ "Hell",         {1734, 1735, 1736, 1737, 1738}, 1005, 0.6f, 1.2f, 3 },
+          	{ "Rusty Space",  {1752, 1753, 1754, 1755, 1756}, 1006, 0.5f, 1.4f, 2 },
+          };
+
+          class $modify(DecorEditorUI, EditorUI) {
+          	struct Fields {
+          		CCMenu* panel = nullptr;
+          		CCLabelBMFont* styleLabel = nullptr;
+          		bool open = false;
+          		size_t style = 0;
+          	};
+
+          	bool init(LevelEditorLayer* lel) {
+          		if (!EditorUI::init(lel)) return false;
+
+          		auto winSize = CCDirector::get()->getWinSize();
+          		auto f = m_fields.self();
+
+          		// Кнопка открыть/закрыть меню
+          		auto toggleSpr = ButtonSprite::create("Decor", 40, true, "bigFont.fnt", "GJ_button_04.png", 30.f, 0.5f);
+          		auto toggleBtn = CCMenuItemSpriteExtra::create(toggleSpr, this, menu_selector(DecorEditorUI::onTogglePanel));
+          		auto topMenu = CCMenu::create();
+          		topMenu->addChild(toggleBtn);
+          		topMenu->setPosition({ winSize.width - 45.f, winSize.height - 20.f });
+          		this->addChild(topMenu, 100);
+
+          		// Панель
+          		f->panel = CCMenu::create();
+          		f->panel->setPosition({ winSize.width - 90.f, winSize.height - 100.f });
+          		f->panel->setVisible(false);
+
+          		auto bg = CCScale9Sprite::create("GJ_square01.png");
+          		bg->setContentSize({ 150.f, 130.f });
+          		f->panel->addChild(bg, -1);
+
+          		f->styleLabel = CCLabelBMFont::create(STYLES[0].name, "bigFont.fnt");
+          		f->styleLabel->setScale(0.5f);
+          		f->styleLabel->setPosition({ 0.f, 35.f });
+          		f->panel->addChild(f->styleLabel);
+
+          		auto prevBtn = CCMenuItemSpriteExtra::create(
+          			CCSprite::createWithSpriteFrameName("GJ_arrow_01_001.png"), this, menu_selector(DecorEditorUI::onPrevStyle));
+          		prevBtn->setPosition({ -55.f, 35.f });
+          		f->panel->addChild(prevBtn);
+
+          		auto nextSpr = CCSprite::createWithSpriteFrameName("GJ_arrow_01_001.png");
+          		nextSpr->setFlipX(true);
+          		auto nextBtn = CCMenuItemSpriteExtra::create(nextSpr, this, menu_selector(DecorEditorUI::onNextStyle));
+          		nextBtn->setPosition({ 55.f, 35.f });
+          		f->panel->addChild(nextBtn);
+
+          		auto applySpr = ButtonSprite::create("Decor!", 80, true, "goldFont.fnt", "GJ_button_01.png", 30.f, 0.7f);
+          		auto applyBtn = CCMenuItemSpriteExtra::create(applySpr, this, menu_selector(DecorEditorUI::onApplyDecor));
+          		applyBtn->setPosition({ 0.f, -15.f });
+          		f->panel->addChild(applyBtn);
+
+          		this->addChild(f->panel, 100);
+          		return true;
+          	}
+
+          	void onTogglePanel(CCObject*) {
+          		auto f = m_fields.self();
+          		f->open = !f->open;
+          		f->panel->setVisible(f->open);
+          	}
+
+          	void changeStyle(int delta) {
+          		auto f = m_fields.self();
+          		f->style = (f->style + STYLES.size() + delta) % STYLES.size();
+          		f->styleLabel->setString(STYLES[f->style].name);
+          	}
+          	void onPrevStyle(CCObject*) { changeStyle(-1); }
+          	void onNextStyle(CCObject*) { changeStyle(1); }
+
+          	void onApplyDecor(CCObject*) {
+          		auto selected = this->getSelectedObjects();
+          		if (!selected || selected->count() == 0) {
+          			FLAlertLayer::create("Quick Decor", "Сначала выдели объекты!", "OK")->show();
+          			return;
+          		}
+          		auto const& style = STYLES[m_fields->style];
+          		static std::mt19937 rng{ std::random_device{}() };
+          		std::uniform_real_distribution<float> rnd(0.f, 1.f);
+
+          		auto created = CCArray::create();
+          		for (auto obj : CCArrayExt<GameObject*>(selected)) {
+          			auto box = obj->boundingBox();
+          			for (int i = 0; i < style.density; i++) {
+          				int id = style.objectIDs[rng() % style.objectIDs.size()];
+          				// Случайная точка по краям объекта
+          				CCPoint pos = {
+          					box.origin.x + rnd(rng) * box.size.width,
+          					rnd(rng) < 0.5f ? box.getMaxY() : box.getMinY()
+          				};
+          				auto dec = m_editorLayer->createObject(id, pos, false);
+          				if (!dec) continue;
+          				dec->setScale(style.minScale + rnd(rng) * (style.maxScale - style.minScale));
+          				dec->setRotation(rnd(rng) * 360.f);
+          				if (style.colorChannel && dec->m_baseColor) {
+          					dec->m_baseColor->m_colorID = style.colorChannel;
+          				}
+          				created->addObject(dec);
+          			}
+          		}
+          		this->selectObjects(created, false);
+          	}
+          };
+          EOF_SRC
+      - uses: geode-sdk/build-geode-mod@main
+        with:
+          target: Android64
+          
