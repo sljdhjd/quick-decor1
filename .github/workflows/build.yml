@@ -1,13 +1,23 @@
-name: Build Mod
+name: Build All Platforms
 on:
   push:
   workflow_dispatch:
 jobs:
   build:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        config:
+          - { name: Android64, os: ubuntu-latest, target: Android64 }
+          - { name: Android32, os: ubuntu-latest, target: Android32 }
+          - { name: Windows, os: windows-latest }
+          - { name: macOS, os: macos-latest }
+    name: ${{ matrix.config.name }}
+    runs-on: ${{ matrix.config.os }}
     steps:
       - uses: actions/checkout@v4
       - name: Create mod files
+        shell: bash
         run: |
           mkdir -p src
           cat > mod.json <<'EOF_MOD'
@@ -48,137 +58,393 @@ jobs:
           cat > src/main.cpp <<'EOF_SRC'
           #include <Geode/Geode.hpp>
           #include <Geode/modify/EditorUI.hpp>
+          #include <Geode/ui/TextInput.hpp>
           #include <random>
+          #include <algorithm>
+          #include <functional>
 
           using namespace geode::prelude;
 
-          // ---------- Стили ----------
-          // ВАЖНО: ID объектов и цветов подправь под свой вкус (см. редактор GD).
-          struct DecorStyle {
-          	const char* name;
-          	std::vector<int> objectIDs;  // чем декорируем
-          	int colorChannel;            // цветовой канал (0 = не трогать)
-          	float minScale, maxScale;
-          	int density;                 // сколько штук на объект
+          // ===================== Параметры генерации =====================
+          struct Params {
+          	ccColor3B c[4];
+          	bool frame = true, diamond = true, dots = true, stars = false, cross = false;
+          	float density = 1.f;
           };
 
-          static const std::vector<DecorStyle> STYLES = {
-          	{ "Hell",         {1734, 1735, 1736, 1737, 1738}, 1005, 0.6f, 1.2f, 3 },
-          	{ "Rusty Space",  {1752, 1753, 1754, 1755, 1756}, 1006, 0.5f, 1.4f, 2 },
+          struct Preset { const char* name; ccColor3B c[4]; bool frame, diamond, dots, stars, cross; };
+
+          static const Preset PRESETS[] = {
+          	{ "Hell",        { {110,10,10},  {215,30,10},  {255,110,0},  {255,210,70} }, true, true, true,  false, false },
+          	{ "Rusty Space", { {150,75,30},  {195,95,35},  {70,40,25},   {190,205,255} }, true, true, true, true,  true  },
+          	{ "Ice",         { {120,200,255},{200,240,255},{60,120,200}, {255,255,255} }, true, true, false, true,  false },
+          	{ "Toxic",       { {40,160,40},  {120,255,60}, {20,80,30},   {230,255,120} }, true, false, true, false, true  },
+          	{ "Candy",       { {255,90,170}, {255,170,220},{140,60,200}, {255,255,255} }, true, true, true,  false, false },
+          	{ "Amethyst",    { {110,50,190}, {170,110,255},{50,20,100},  {230,200,255} }, true, true, false, true,  true  },
+          };
+          static const size_t PRESET_COUNT = sizeof(PRESETS) / sizeof(PRESETS[0]);
+
+          static Params fromPreset(Preset const& p) {
+          	Params r;
+          	for (int i = 0; i < 4; i++) r.c[i] = p.c[i];
+          	r.frame = p.frame; r.diamond = p.diamond; r.dots = p.dots; r.stars = p.stars; r.cross = p.cross;
+          	return r;
+          }
+
+          // ===================== Разбор текстового запроса =====================
+          static std::string lower(std::string const& s) {
+          	std::string r;
+          	for (size_t i = 0; i < s.size(); i++) {
+          		unsigned char c = s[i];
+          		if (c < 128) { r += (char)tolower(c); }
+          		else if (c == 0xD0 && i + 1 < s.size()) {
+          			unsigned char d = s[i + 1];
+          			if (d >= 0x90 && d <= 0x9F) { r += (char)0xD0; r += (char)(d + 0x20); }
+          			else if (d >= 0xA0 && d <= 0xAF) { r += (char)0xD1; r += (char)(d - 0x20); }
+          			else { r += (char)c; r += (char)d; }
+          			i++;
+          		} else r += (char)c;
+          	}
+          	return r;
+          }
+
+          static bool has(std::string const& t, std::initializer_list<const char*> keys) {
+          	for (auto k : keys) if (t.find(k) != std::string::npos) return true;
+          	return false;
+          }
+
+          static Params parsePrompt(std::string const& raw) {
+          	auto t = lower(raw);
+          	int idx = 0; // Hell по умолчанию
+          	if (has(t, { "hell", "адск", "красн", "red", "кров", "demon", "демон" })) idx = 0;
+          	else if (has(t, { "ice", "лед", "лёд", "снег", "холод", "frost" })) idx = 2;
+          	else if (has(t, { "toxic", "токс", "зелен", "зелён", "green", "кислот", "acid" })) idx = 3;
+          	else if (has(t, { "candy", "розов", "pink", "конфет", "сладк" })) idx = 4;
+          	else if (has(t, { "purple", "фиолет", "amethyst", "аметист" })) idx = 5;
+          	else if (has(t, { "space", "космос", "galaxy", "галакт", "звезд", "звёзд", "rust", "ржав" })) idx = 1;
+          	Params p = fromPreset(PRESETS[idx]);
+
+          	// ржавый космос или просто ржавчина
+          	if (has(t, { "rust", "ржав" }) && idx != 1) {
+          		p.c[0] = { 150, 75, 30 }; p.c[1] = { 195, 95, 35 }; p.c[2] = { 70, 40, 25 };
+          	}
+          	if (has(t, { "gold", "золот", "yellow", "желт", "жёлт" })) {
+          		p.c[0] = { 170, 120, 20 }; p.c[1] = { 255, 200, 40 }; p.c[2] = { 110, 70, 10 }; p.c[3] = { 255, 245, 170 };
+          	}
+          	if (has(t, { "dark", "темн", "тёмн", "black", "чёрн", "черн" })) {
+          		for (int i = 0; i < 3; i++) { p.c[i].r /= 2; p.c[i].g /= 2; p.c[i].b /= 2; }
+          	}
+
+          	// формы
+          	bool fr = has(t, { "frame", "outline", "рамк", "контур" });
+          	bool di = has(t, { "diamond", "ромб", "crystal", "кристалл" });
+          	bool dt = has(t, { "dot", "rivet", "точк", "заклеп" });
+          	bool st = has(t, { "star", "звезд", "звёзд", "space", "космос" });
+          	bool cr = has(t, { "cross", "крест", "линии", "lines" });
+          	if (fr || di || dt || st || cr) {
+          		p.frame = fr; p.diamond = di; p.dots = dt; p.stars = st; p.cross = cr;
+          	}
+
+          	// плотность
+          	if (has(t, { "много", "lot", "dense", "густ", "богат" })) p.density = 1.f;
+          	if (has(t, { "мало", "few", "sparse", "минимал", "чуть" })) p.density = 0.5f;
+          	return p;
+          }
+
+          // ===================== Генерация =====================
+          static std::mt19937 g_rng{ std::random_device{}() };
+          static float R() { return std::uniform_real_distribution<float>(0.f, 1.f)(g_rng); }
+          static float Rr(float a, float b) { return a + R() * (b - a); }
+
+          static void setChannelColor(LevelEditorLayer* l, int ch, ccColor3B c) {
+          	if (!l->m_effectManager) return;
+          	if (auto a = l->m_effectManager->getColorAction(ch)) a->m_color = c;
+          }
+
+          // 1 = стандартный блок. Из него строим любые формы: линии, ромбы, точки.
+          static void put(LevelEditorLayer* l, CCArray* out, CCPoint pos, float sx, float sy, float rot, int ch) {
+          	auto o = l->createObject(1, pos, false);
+          	if (!o) return;
+          	o->setScaleX(sx);
+          	o->setScaleY(sy);
+          	o->setRotation(rot);
+          	o->m_isNoTouch = true; // чистый декор, не мешает проходить
+          	if (o->m_baseColor) o->m_baseColor->m_colorID = ch;
+          	if (o->m_detailColor) o->m_detailColor->m_colorID = ch;
+          	out->addObject(o);
+          }
+
+          static void line(LevelEditorLayer* l, CCArray* out, CCPoint a, CCPoint b, float thick, int ch) {
+          	CCPoint mid = { (a.x + b.x) / 2.f, (a.y + b.y) / 2.f };
+          	float len = ccpDistance(a, b);
+          	float ang = -CC_RADIANS_TO_DEGREES(atan2f(b.y - a.y, b.x - a.x));
+          	put(l, out, mid, len / 30.f, thick / 30.f, ang, ch);
+          }
+
+          static void decorateSolid(LevelEditorLayer* l, CCArray* out, CCRect b, Params const& p) {
+          	float w = b.size.width, h = b.size.height, m = std::min(w, h);
+          	float cx = b.getMidX(), cy = b.getMidY();
+          	float inset = std::min(5.f, m * 0.18f);
+          	float x0 = b.getMinX() + inset, x1 = b.getMaxX() - inset;
+          	float y0 = b.getMinY() + inset, y1 = b.getMaxY() - inset;
+
+          	if (p.frame && m > 10.f) {
+          		line(l, out, { x0, y1 }, { x1, y1 }, 1.8f, 901);
+          		line(l, out, { x0, y0 }, { x1, y0 }, 1.8f, 901);
+          		line(l, out, { x0, y0 }, { x0, y1 }, 1.8f, 901);
+          		line(l, out, { x1, y0 }, { x1, y1 }, 1.8f, 901);
+          	}
+          	if (p.diamond) {
+          		float s = m * 0.0141f;
+          		put(l, out, { cx, cy }, s, s, 45.f, 902);
+          		put(l, out, { cx, cy }, s * 0.5f, s * 0.5f, 45.f, 904);
+          	}
+          	if (p.dots && m > 10.f) {
+          		float s = 0.07f;
+          		put(l, out, { x0 + 2.f, y0 + 2.f }, s, s, 45.f, 903);
+          		put(l, out, { x1 - 2.f, y0 + 2.f }, s, s, 45.f, 903);
+          		put(l, out, { x0 + 2.f, y1 - 2.f }, s, s, 45.f, 903);
+          		put(l, out, { x1 - 2.f, y1 - 2.f }, s, s, 45.f, 903);
+          	}
+          	if (p.cross && m > 10.f) {
+          		line(l, out, { x0 + 3.f, cy }, { x1 - 3.f, cy }, 1.2f, 903);
+          		line(l, out, { cx, y0 + 3.f }, { cx, y1 - 3.f }, 1.2f, 903);
+          	}
+          }
+
+          static void decorateHazard(LevelEditorLayer* l, CCArray* out, CCRect b, Params const& p) {
+          	// декор внутри шипа: ось и ромб по центру
+          	float h = b.size.height, w = b.size.width;
+          	float cx = b.getMidX(), cy = b.getMidY();
+          	float m = std::min(w, h);
+          	if (p.frame || p.cross) line(l, out, { cx, b.getMinY() + 2.f }, { cx, b.getMaxY() - 3.f }, 1.4f, 901);
+          	if (p.diamond || p.dots) {
+          		float s = m * 0.012f;
+          		put(l, out, { cx, cy - h * 0.08f }, s, s, 45.f, 902);
+          		put(l, out, { cx, cy - h * 0.08f }, s * 0.45f, s * 0.45f, 45.f, 904);
+          	}
+          }
+
+          static void scatterStars(LevelEditorLayer* l, CCArray* out, CCRect b, Params const& p) {
+          	int n = 2 + (int)(2 * p.density);
+          	for (int i = 0; i < n; i++) {
+          		CCPoint pt = { Rr(b.getMinX() - 70.f, b.getMaxX() + 70.f), Rr(b.getMinY() - 70.f, b.getMaxY() + 90.f) };
+          		if (b.containsPoint(pt)) continue;
+          		float s = Rr(0.05f, 0.1f);
+          		put(l, out, pt, s, s, 45.f, 904);
+          	}
+          }
+
+          static int generate(LevelEditorLayer* l, CCArray* selected, Params const& p, CCArray* out) {
+          	setChannelColor(l, 901, p.c[0]);
+          	setChannelColor(l, 902, p.c[1]);
+          	setChannelColor(l, 903, p.c[2]);
+          	setChannelColor(l, 904, p.c[3]);
+          	int count = 0;
+          	for (auto obj : CCArrayExt<GameObject*>(selected)) {
+          		if (++count > 300) break;
+          		if (p.density < 1.f && R() > p.density) continue;
+          		auto b = obj->boundingBox();
+          		if (obj->m_objectType == GameObjectType::Hazard) decorateHazard(l, out, b, p);
+          		else decorateSolid(l, out, b, p);
+          		if (p.stars) scatterStars(l, out, b, p);
+          		if (out->count() > 4000) break;
+          	}
+          	return out->count();
+          }
+
+          // ===================== Круглая перетаскиваемая иконка =====================
+          class DragIcon : public CCLayer {
+          public:
+          	std::function<void()> m_onTap;
+          	CCPoint m_startTouch, m_startPos;
+          	bool m_moved = false;
+          	float m_r = 20.f;
+
+          	static DragIcon* create(std::function<void()> cb) {
+          		auto ret = new DragIcon();
+          		if (ret && ret->setup(cb)) { ret->autorelease(); return ret; }
+          		CC_SAFE_DELETE(ret);
+          		return nullptr;
+          	}
+
+          	bool setup(std::function<void()> cb) {
+          		if (!CCLayer::init()) return false;
+          		m_onTap = cb;
+          		auto dn = CCDrawNode::create();
+          		dn->drawDot({ 0.f, 0.f }, m_r + 3.f, { 0.05f, 0.05f, 0.12f, 1.f });
+          		dn->drawDot({ 0.f, 0.f }, m_r, { 0.35f, 0.3f, 0.9f, 1.f });
+          		dn->drawDot({ 0.f, 0.f }, m_r * 0.55f, { 0.7f, 0.65f, 1.f, 1.f });
+          		this->addChild(dn);
+          		auto lbl = CCLabelBMFont::create("D", "bigFont.fnt");
+          		lbl->setScale(0.5f);
+          		this->addChild(lbl);
+          		this->setTouchEnabled(true);
+          		return true;
+          	}
+
+          	void registerWithTouchDispatcher() override {
+          		CCDirector::get()->getTouchDispatcher()->addTargetedDelegate(this, -500, true);
+          	}
+
+          	bool ccTouchBegan(CCTouch* t, CCEvent*) override {
+          		if (!this->isVisible() || !this->getParent()) return false;
+          		auto p = this->getParent()->convertTouchToNodeSpace(t);
+          		if (ccpDistance(p, this->getPosition()) > m_r + 6.f) return false;
+          		m_startTouch = p;
+          		m_startPos = this->getPosition();
+          		m_moved = false;
+          		return true;
+          	}
+
+          	void ccTouchMoved(CCTouch* t, CCEvent*) override {
+          		auto p = this->getParent()->convertTouchToNodeSpace(t);
+          		if (ccpDistance(p, m_startTouch) > 8.f) m_moved = true;
+          		if (m_moved) {
+          			auto ws = CCDirector::get()->getWinSize();
+          			CCPoint np = { m_startPos.x + (p.x - m_startTouch.x), m_startPos.y + (p.y - m_startTouch.y) };
+          			np.x = std::clamp(np.x, m_r, ws.width - m_r);
+          			np.y = std::clamp(np.y, m_r, ws.height - m_r);
+          			this->setPosition(np);
+          		}
+          	}
+
+          	void ccTouchEnded(CCTouch*, CCEvent*) override {
+          		if (m_moved) {
+          			Mod::get()->setSavedValue<float>("icon_x", this->getPositionX());
+          			Mod::get()->setSavedValue<float>("icon_y", this->getPositionY());
+          		} else if (m_onTap) {
+          			m_onTap();
+          		}
+          	}
+
+          	void ccTouchCancelled(CCTouch*, CCEvent*) override {}
           };
 
+          // ===================== Интерфейс редактора =====================
           class $modify(DecorEditorUI, EditorUI) {
           	struct Fields {
-          		CCMenu* panel = nullptr;
+          		DragIcon* icon = nullptr;
+          		CCNode* panel = nullptr;
+          		CCNode* stylePage = nullptr;
+          		CCNode* aiPage = nullptr;
           		CCLabelBMFont* styleLabel = nullptr;
+          		TextInput* input = nullptr;
           		bool open = false;
           		size_t style = 0;
           	};
 
           	bool init(LevelEditorLayer* lel) {
           		if (!EditorUI::init(lel)) return false;
-
-          		auto winSize = CCDirector::get()->getWinSize();
+          		auto ws = CCDirector::get()->getWinSize();
           		auto f = m_fields.self();
 
-          		// Кнопка открыть/закрыть меню
-          		auto toggleSpr = ButtonSprite::create("Decor", 40, true, "bigFont.fnt", "GJ_button_04.png", 30.f, 0.5f);
-          		auto toggleBtn = CCMenuItemSpriteExtra::create(toggleSpr, this, menu_selector(DecorEditorUI::onTogglePanel));
-          		auto topMenu = CCMenu::create();
-          		topMenu->addChild(toggleBtn);
-          		topMenu->setPosition({ winSize.width - 45.f, winSize.height - 20.f });
-          		this->addChild(topMenu, 100);
-
-          		// Панель
-          		f->panel = CCMenu::create();
-          		f->panel->setPosition({ winSize.width - 90.f, winSize.height - 100.f });
+          		// ---- панель ----
+          		f->panel = CCNode::create();
           		f->panel->setVisible(false);
-
           		auto bg = CCScale9Sprite::create("GJ_square01.png");
-          		bg->setContentSize({ 150.f, 130.f });
+          		bg->setContentSize({ 190.f, 140.f });
           		f->panel->addChild(bg, -1);
 
-          		f->styleLabel = CCLabelBMFont::create(STYLES[0].name, "bigFont.fnt");
-          		f->styleLabel->setScale(0.5f);
-          		f->styleLabel->setPosition({ 0.f, 35.f });
-          		f->panel->addChild(f->styleLabel);
+          		// страница стилей
+          		f->stylePage = CCNode::create();
+          		auto sm = CCMenu::create();
+          		sm->setPosition({ 0.f, 0.f });
+          		f->styleLabel = CCLabelBMFont::create(PRESETS[0].name, "bigFont.fnt");
+          		f->styleLabel->setScale(0.45f);
+          		f->styleLabel->setPosition({ 0.f, 42.f });
+          		f->stylePage->addChild(f->styleLabel);
 
-          		auto prevBtn = CCMenuItemSpriteExtra::create(
-          			CCSprite::createWithSpriteFrameName("GJ_arrow_01_001.png"), this, menu_selector(DecorEditorUI::onPrevStyle));
-          		prevBtn->setPosition({ -55.f, 35.f });
-          		f->panel->addChild(prevBtn);
+          		auto prev = CCMenuItemSpriteExtra::create(CCSprite::createWithSpriteFrameName("GJ_arrow_01_001.png"), this, menu_selector(DecorEditorUI::onPrev));
+          		prev->setPosition({ -72.f, 42.f });
+          		sm->addChild(prev);
+          		auto nsp = CCSprite::createWithSpriteFrameName("GJ_arrow_01_001.png");
+          		nsp->setFlipX(true);
+          		auto next = CCMenuItemSpriteExtra::create(nsp, this, menu_selector(DecorEditorUI::onNext));
+          		next->setPosition({ 72.f, 42.f });
+          		sm->addChild(next);
 
-          		auto nextSpr = CCSprite::createWithSpriteFrameName("GJ_arrow_01_001.png");
-          		nextSpr->setFlipX(true);
-          		auto nextBtn = CCMenuItemSpriteExtra::create(nextSpr, this, menu_selector(DecorEditorUI::onNextStyle));
-          		nextBtn->setPosition({ 55.f, 35.f });
-          		f->panel->addChild(nextBtn);
+          		auto apply = CCMenuItemSpriteExtra::create(
+          			ButtonSprite::create("Decor!", 80, true, "goldFont.fnt", "GJ_button_01.png", 30.f, 0.7f),
+          			this, menu_selector(DecorEditorUI::onApplyPreset));
+          		apply->setPosition({ 0.f, 5.f });
+          		sm->addChild(apply);
 
-          		auto applySpr = ButtonSprite::create("Decor!", 80, true, "goldFont.fnt", "GJ_button_01.png", 30.f, 0.7f);
-          		auto applyBtn = CCMenuItemSpriteExtra::create(applySpr, this, menu_selector(DecorEditorUI::onApplyDecor));
-          		applyBtn->setPosition({ 0.f, -15.f });
-          		f->panel->addChild(applyBtn);
+          		auto toAI = CCMenuItemSpriteExtra::create(
+          			ButtonSprite::create("AI prompt", 80, true, "bigFont.fnt", "GJ_button_04.png", 30.f, 0.45f),
+          			this, menu_selector(DecorEditorUI::onShowAI));
+          		toAI->setPosition({ 0.f, -40.f });
+          		sm->addChild(toAI);
+          		f->stylePage->addChild(sm);
+          		f->panel->addChild(f->stylePage);
 
-          		this->addChild(f->panel, 100);
+          		// страница AI
+          		f->aiPage = CCNode::create();
+          		f->aiPage->setVisible(false);
+          		auto title = CCLabelBMFont::create("Опиши стиль", "bigFont.fnt");
+          		title->setScale(0.4f);
+          		title->setPosition({ 0.f, 55.f });
+          		f->aiPage->addChild(title);
+          		f->input = TextInput::create(160.f, "hell, rust space, ice...", "chatFont.fnt");
+          		f->input->setPosition({ 0.f, 22.f });
+          		f->aiPage->addChild(f->input);
+          		auto am = CCMenu::create();
+          		am->setPosition({ 0.f, 0.f });
+          		auto gen = CCMenuItemSpriteExtra::create(
+          			ButtonSprite::create("Generate", 80, true, "goldFont.fnt", "GJ_button_01.png", 30.f, 0.6f),
+          			this, menu_selector(DecorEditorUI::onGenerateAI));
+          		gen->setPosition({ 0.f, -15.f });
+          		am->addChild(gen);
+          		auto back = CCMenuItemSpriteExtra::create(
+          			ButtonSprite::create("Back", 50, true, "bigFont.fnt", "GJ_button_04.png", 26.f, 0.4f),
+          			this, menu_selector(DecorEditorUI::onShowStyles));
+          		back->setPosition({ 0.f, -48.f });
+          		am->addChild(back);
+          		f->aiPage->addChild(am);
+          		f->panel->addChild(f->aiPage);
+          		this->addChild(f->panel, 200);
+
+          		// ---- иконка ----
+          		f->icon = DragIcon::create([this]() { this->togglePanel(); });
+          		float ix = Mod::get()->getSavedValue<float>("icon_x", ws.width - 40.f);
+          		float iy = Mod::get()->getSavedValue<float>("icon_y", ws.height - 60.f);
+          		f->icon->setPosition({ ix, iy });
+          		this->addChild(f->icon, 201);
           		return true;
           	}
 
-          	void onTogglePanel(CCObject*) {
+          	void togglePanel() {
           		auto f = m_fields.self();
           		f->open = !f->open;
+          		auto ws = CCDirector::get()->getWinSize();
+          		auto ip = f->icon->getPosition();
+          		float px = std::clamp(ip.x - 110.f, 100.f, ws.width - 100.f);
+          		float py = std::clamp(ip.y - 20.f, 80.f, ws.height - 80.f);
+          		f->panel->setPosition({ px, py });
           		f->panel->setVisible(f->open);
           	}
 
-          	void changeStyle(int delta) {
-          		auto f = m_fields.self();
-          		f->style = (f->style + STYLES.size() + delta) % STYLES.size();
-          		f->styleLabel->setString(STYLES[f->style].name);
+          	void onShowAI(CCObject*) {
+          		m_fields->stylePage->setVisible(false);
+          		m_fields->aiPage->setVisible(true);
           	}
-          	void onPrevStyle(CCObject*) { changeStyle(-1); }
-          	void onNextStyle(CCObject*) { changeStyle(1); }
+          	void onShowStyles(CCObject*) {
+          		m_fields->aiPage->setVisible(false);
+          		m_fields->stylePage->setVisible(true);
+          	}
 
-          	void onApplyDecor(CCObject*) {
+          	void changeStyle(int d) {
+          		auto f = m_fields.self();
+          		f->style = (f->style + PRESET_COUNT + d) % PRESET_COUNT;
+          		f->styleLabel->setString(PRESETS[f->style].name);
+          	}
+          	void onPrev(CCObject*) { changeStyle(-1); }
+          	void onNext(CCObject*) { changeStyle(1); }
+
+          	void runDecor(Params const& p) {
           		auto selected = this->getSelectedObjects();
           		if (!selected || selected->count() == 0) {
           			FLAlertLayer::create("Quick Decor", "Сначала выдели объекты!", "OK")->show();
           			return;
           		}
-          		auto const& style = STYLES[m_fields->style];
-          		static std::mt19937 rng{ std::random_device{}() };
-          		std::uniform_real_distribution<float> rnd(0.f, 1.f);
-
-          		auto created = CCArray::create();
-          		for (auto obj : CCArrayExt<GameObject*>(selected)) {
-          			auto box = obj->boundingBox();
-          			for (int i = 0; i < style.density; i++) {
-          				int id = style.objectIDs[rng() % style.objectIDs.size()];
-          				// Случайная точка по краям объекта
-          				CCPoint pos = {
-          					box.origin.x + rnd(rng) * box.size.width,
-          					rnd(rng) < 0.5f ? box.getMaxY() : box.getMinY()
-          				};
-          				auto dec = m_editorLayer->createObject(id, pos, false);
-          				if (!dec) continue;
-          				dec->setScale(style.minScale + rnd(rng) * (style.maxScale - style.minScale));
-          				dec->setRotation(rnd(rng) * 360.f);
-          				if (style.colorChannel && dec->m_baseColor) {
-          					dec->m_baseColor->m_colorID = style.colorChannel;
-          				}
-          				created->addObject(dec);
-          			}
-          		}
-          		this->selectObjects(created, false);
-          	}
-          };
-          EOF_SRC
-      - uses: geode-sdk/build-geode-mod@main
-        with:
-          target: Android64
-      - name: Upload .geode
-        uses: actions/upload-artifact@v4
-        with:
-          name: quickdecor-geode
-          path: |
-            build/*.geode
-            **/*.geode
-          if-no-files-found: warn
+       
