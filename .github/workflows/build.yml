@@ -7,431 +7,367 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        config:
-          - { name: Android64, target: Android64 }
-          - { name: Android32, target: Android32 }
-    name: ${{ matrix.config.name }}
+        target: [Android64, Android32]
+    name: ${{ matrix.target }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Create mod files
         shell: bash
         run: |
-          mkdir -p src
-          cat > mod.json <<'EOF_MOD'
-          {
-          	"geode": "6.1.0",
-          	"gd": {
-          		"win": "*",
-          		"android": "*",
-          		"mac": "*",
-          		"ios": "*"
-          	},
-          	"id": "yourname.quickdecor",
-          	"name": "Quick Decor",
-          	"version": "v1.0.0",
-          	"developer": "yourname",
-          	"description": "Выдели объекты и нажми Decor: мод быстро оформит их в выбранном стиле (Hell, Rusty Space).",
-          	"tags": ["editor", "utility"]
-          }
-          EOF_MOD
-          cat > CMakeLists.txt <<'EOF_CMAKE'
-          cmake_minimum_required(VERSION 3.21)
-          set(CMAKE_CXX_STANDARD 20)
-          set(CMAKE_CXX_STANDARD_REQUIRED ON)
-          set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64")
-          set(CMAKE_CXX_VISIBILITY_PRESET hidden)
-
-          project(QuickDecor VERSION 1.0.0)
-
-          file(GLOB SOURCES src/*.cpp)
-          add_library(${PROJECT_NAME} SHARED ${SOURCES})
-
-          if (NOT DEFINED ENV{GEODE_SDK})
-          	message(FATAL_ERROR "Unable to find Geode SDK! Define GEODE_SDK env variable.")
-          endif()
-          add_subdirectory($ENV{GEODE_SDK} ${CMAKE_CURRENT_BINARY_DIR}/geode)
-          setup_geode_mod(${PROJECT_NAME})
-          EOF_CMAKE
-          cat > src/main.cpp <<'EOF_SRC'
-          #include <Geode/Geode.hpp>
-          #include <Geode/modify/EditorUI.hpp>
-          #include <Geode/ui/TextInput.hpp>
-          #include <random>
-          #include <algorithm>
-          #include <functional>
-
-          using namespace geode::prelude;
-
-          // ===================== Параметры генерации =====================
-          enum : int {
-          	F_FRAME = 1, F_DIAMOND = 2, F_DOTS = 4, F_STARS = 8, F_CROSS = 16,
-          	F_DOUBLE = 32, F_BRACKET = 64, F_STRIPES = 128, F_SPARKLE = 256
-          };
-
-          struct Params {
-          	ccColor3B c[4];
-          	int flags = F_FRAME | F_DIAMOND | F_DOTS;
-          	float density = 1.f;
-          	bool f(int m) const { return (flags & m) != 0; }
-          };
-
-          struct Preset { const char* name; ccColor3B c[4]; int flags; };
-
-          static const Preset PRESETS[] = {
-          	{ "Hell",        { {110,10,10},  {215,30,10},  {255,110,0},  {255,210,70} },  F_FRAME | F_DOUBLE | F_CROSS | F_DOTS | F_SPARKLE },
-          	{ "Rusty Space", { {150,75,30},  {195,95,35},  {70,40,25},   {190,205,255} }, F_FRAME | F_BRACKET | F_DOTS | F_STARS | F_DIAMOND },
-          	{ "Ice",         { {120,200,255},{200,240,255},{60,120,200}, {255,255,255} }, F_FRAME | F_DIAMOND | F_SPARKLE | F_STARS },
-          	{ "Toxic",       { {40,160,40},  {120,255,60}, {20,80,30},   {230,255,120} }, F_FRAME | F_STRIPES | F_DOTS | F_CROSS },
-          	{ "Candy",       { {255,90,170}, {255,170,220},{140,60,200}, {255,255,255} }, F_FRAME | F_DOUBLE | F_STRIPES | F_DIAMOND },
-          	{ "Amethyst",    { {110,50,190}, {170,110,255},{50,20,100},  {230,200,255} }, F_FRAME | F_BRACKET | F_DIAMOND | F_SPARKLE | F_CROSS },
-          };
-          static const size_t PRESET_COUNT = sizeof(PRESETS) / sizeof(PRESETS[0]);
-
-          static Params fromPreset(Preset const& p) {
-          	Params r;
-          	for (int i = 0; i < 4; i++) r.c[i] = p.c[i];
-          	r.flags = p.flags;
-          	return r;
-          }
-
-          // ===================== Разбор текстового запроса =====================
-          static std::string lower(std::string const& s) {
-          	std::string r;
-          	for (size_t i = 0; i < s.size(); i++) {
-          		unsigned char c = s[i];
-          		if (c < 128) { r += (char)tolower(c); }
-          		else if (c == 0xD0 && i + 1 < s.size()) {
-          			unsigned char d = s[i + 1];
-          			if (d >= 0x90 && d <= 0x9F) { r += (char)0xD0; r += (char)(d + 0x20); }
-          			else if (d >= 0xA0 && d <= 0xAF) { r += (char)0xD1; r += (char)(d - 0x20); }
-          			else { r += (char)c; r += (char)d; }
-          			i++;
-          		} else r += (char)c;
-          	}
-          	return r;
-          }
-
-          static bool has(std::string const& t, std::initializer_list<const char*> keys) {
-          	for (auto k : keys) if (t.find(k) != std::string::npos) return true;
-          	return false;
-          }
-
-          static Params parsePrompt(std::string const& raw) {
-          	auto t = lower(raw);
-          	int idx = 0; // Hell по умолчанию
-          	if (has(t, { "hell", "адск", "красн", "red", "кров", "demon", "демон" })) idx = 0;
-          	else if (has(t, { "ice", "лед", "лёд", "снег", "холод", "frost" })) idx = 2;
-          	else if (has(t, { "toxic", "токс", "зелен", "зелён", "green", "кислот", "acid" })) idx = 3;
-          	else if (has(t, { "candy", "розов", "pink", "конфет", "сладк" })) idx = 4;
-          	else if (has(t, { "purple", "фиолет", "amethyst", "аметист" })) idx = 5;
-          	else if (has(t, { "space", "космос", "galaxy", "галакт", "звезд", "звёзд", "rust", "ржав" })) idx = 1;
-          	Params p = fromPreset(PRESETS[idx]);
-
-          	// ржавый космос или просто ржавчина
-          	if (has(t, { "rust", "ржав" }) && idx != 1) {
-          		p.c[0] = { 150, 75, 30 }; p.c[1] = { 195, 95, 35 }; p.c[2] = { 70, 40, 25 };
-          	}
-          	if (has(t, { "gold", "золот", "yellow", "желт", "жёлт" })) {
-          		p.c[0] = { 170, 120, 20 }; p.c[1] = { 255, 200, 40 }; p.c[2] = { 110, 70, 10 }; p.c[3] = { 255, 245, 170 };
-          	}
-          	if (has(t, { "dark", "темн", "тёмн", "black", "чёрн", "черн" })) {
-          		for (int i = 0; i < 3; i++) { p.c[i].r /= 2; p.c[i].g /= 2; p.c[i].b /= 2; }
-          	}
-
-          	// формы
-          	int fl = 0;
-          	if (has(t, { "frame", "outline", "рамк", "контур" })) fl |= F_FRAME;
-          	if (has(t, { "diamond", "ромб", "crystal", "кристалл", "gem", "самоцвет" })) fl |= F_DIAMOND;
-          	if (has(t, { "dot", "rivet", "точк", "заклеп" })) fl |= F_DOTS;
-          	if (has(t, { "star", "звезд", "звёзд", "space", "космос" })) fl |= F_STARS;
-          	if (has(t, { "cross", "крест", "линии", "lines" })) fl |= F_CROSS;
-          	if (has(t, { "double", "двойн" })) fl |= F_DOUBLE;
-          	if (has(t, { "bracket", "угол", "углы" })) fl |= F_BRACKET;
-          	if (has(t, { "stripe", "полос", "штрих" })) fl |= F_STRIPES;
-          	if (has(t, { "sparkle", "искр", "блеск", "свеч", "glow" })) fl |= F_SPARKLE;
-          	if (fl) p.flags = fl;
-
-          	// плотность
-          	if (has(t, { "много", "lot", "dense", "густ", "богат" })) p.density = 1.f;
-          	if (has(t, { "мало", "few", "sparse", "минимал", "чуть" })) p.density = 0.5f;
-          	return p;
-          }
-
-          // ===================== Генерация =====================
-          static std::mt19937 g_rng{ std::random_device{}() };
-          static float R() { return std::uniform_real_distribution<float>(0.f, 1.f)(g_rng); }
-          static float Rr(float a, float b) { return a + R() * (b - a); }
-
-          static void setChannelColor(LevelEditorLayer* l, int ch, ccColor3B c) {
-          	if (!l->m_effectManager) return;
-          	if (auto a = l->m_effectManager->getColorAction(ch)) a->m_color = c;
-          }
-
-          // 1 = стандартный блок. Из него строим любые формы: линии, ромбы, точки.
-          static void put(LevelEditorLayer* l, CCArray* out, CCPoint pos, float sx, float sy, float rot, int ch) {
-          	auto o = l->createObject(1, pos, false);
-          	if (!o) return;
-          	o->setScaleX(sx);
-          	o->setScaleY(sy);
-          	o->setRotation(rot);
-          	o->m_isNoTouch = true; // чистый декор, не мешает проходить
-          	if (o->m_baseColor) o->m_baseColor->m_colorID = ch;
-          	if (o->m_detailColor) o->m_detailColor->m_colorID = ch;
-          	out->addObject(o);
-          }
-
-          static void line(LevelEditorLayer* l, CCArray* out, CCPoint a, CCPoint b, float thick, int ch) {
-          	CCPoint mid = { (a.x + b.x) / 2.f, (a.y + b.y) / 2.f };
-          	float len = ccpDistance(a, b);
-          	float ang = -CC_RADIANS_TO_DEGREES(atan2f(b.y - a.y, b.x - a.x));
-          	put(l, out, mid, len / 30.f, thick / 30.f, ang, ch);
-          }
-
-          static void gemOutline(LevelEditorLayer* l, CCArray* out, float cx, float cy, float r, int ch) {
-          	line(l, out, { cx, cy + r }, { cx + r, cy }, 1.4f, ch);
-          	line(l, out, { cx + r, cy }, { cx, cy - r }, 1.4f, ch);
-          	line(l, out, { cx, cy - r }, { cx - r, cy }, 1.4f, ch);
-          	line(l, out, { cx - r, cy }, { cx, cy + r }, 1.4f, ch);
-          }
-
-          static void sparkle(LevelEditorLayer* l, CCArray* out, CCPoint c, float len, int ch) {
-          	// четырёхконечная блестящая звёздочка из двух тонких линий
-          	line(l, out, { c.x - len, c.y }, { c.x + len, c.y }, 1.1f, ch);
-          	line(l, out, { c.x, c.y - len }, { c.x, c.y + len }, 1.1f, ch);
-          	put(l, out, c, 0.07f, 0.07f, 45.f, 904);
-          }
-
-          static void decorateSolid(LevelEditorLayer* l, CCArray* out, CCRect b, Params const& p) {
-          	float w = b.size.width, h = b.size.height, m = std::min(w, h);
-          	float cx = b.getMidX(), cy = b.getMidY();
-          	float inset = std::min(5.f, m * 0.18f);
-          	float x0 = b.getMinX() + inset, x1 = b.getMaxX() - inset;
-          	float y0 = b.getMinY() + inset, y1 = b.getMaxY() - inset;
-
-          	if (p.f(F_FRAME) && m > 10.f) {
-          		line(l, out, { x0, y1 }, { x1, y1 }, 1.8f, 901);
-          		line(l, out, { x0, y0 }, { x1, y0 }, 1.8f, 901);
-          		line(l, out, { x0, y0 }, { x0, y1 }, 1.8f, 901);
-          		line(l, out, { x1, y0 }, { x1, y1 }, 1.8f, 901);
-          	}
-          	if (p.f(F_DOUBLE) && m > 16.f) {
-          		float i2 = inset + 3.f;
-          		float ax0 = b.getMinX() + i2, ax1 = b.getMaxX() - i2, ay0 = b.getMinY() + i2, ay1 = b.getMaxY() - i2;
-          		line(l, out, { ax0, ay1 }, { ax1, ay1 }, 1.0f, 902);
-          		line(l, out, { ax0, ay0 }, { ax1, ay0 }, 1.0f, 902);
-          		line(l, out, { ax0, ay0 }, { ax0, ay1 }, 1.0f, 902);
-          		line(l, out, { ax1, ay0 }, { ax1, ay1 }, 1.0f, 902);
-          	}
-          	if (p.f(F_BRACKET) && m > 10.f) {
-          		float o = inset - 2.5f, len = std::min(8.f, m * 0.3f);
-          		float bx0 = b.getMinX() + o, bx1 = b.getMaxX() - o, by0 = b.getMinY() + o, by1 = b.getMaxY() - o;
-          		line(l, out, { bx0, by0 }, { bx0 + len, by0 }, 2.2f, 902);
-          		line(l, out, { bx0, by0 }, { bx0, by0 + len }, 2.2f, 902);
-          		line(l, out, { bx1, by0 }, { bx1 - len, by0 }, 2.2f, 902);
-          		line(l, out, { bx1, by0 }, { bx1, by0 + len }, 2.2f, 902);
-          		line(l, out, { bx0, by1 }, { bx0 + len, by1 }, 2.2f, 902);
-          		line(l, out, { bx0, by1 }, { bx0, by1 - len }, 2.2f, 902);
-          		line(l, out, { bx1, by1 }, { bx1 - len, by1 }, 2.2f, 902);
-          		line(l, out, { bx1, by1 }, { bx1, by1 - len }, 2.2f, 902);
-          	}
-          	if (p.f(F_STRIPES) && m > 14.f) {
-          		// диагональная штриховка в углу, как у Candy
-          		for (float k = 5.f; k <= m * 0.55f; k += 4.5f) {
-          			line(l, out, { x1 - k, y0 }, { x1, y0 + k }, 1.1f, 903);
-          		}
-          	}
-          	if (p.f(F_DIAMOND)) {
-          		float r = m * 0.3f;
-          		gemOutline(l, out, cx, cy, r, 902);
-          		float s = m * 0.0141f * 0.55f;
-          		put(l, out, { cx, cy }, s, s, 45.f, 904);
-          	}
-          	if (p.f(F_DOTS) && m > 10.f) {
-          		float s = 0.07f;
-          		put(l, out, { x0 + 2.f, y0 + 2.f }, s, s, 45.f, 903);
-          		put(l, out, { x1 - 2.f, y0 + 2.f }, s, s, 45.f, 903);
-          		put(l, out, { x0 + 2.f, y1 - 2.f }, s, s, 45.f, 903);
-          		put(l, out, { x1 - 2.f, y1 - 2.f }, s, s, 45.f, 903);
-          	}
-          	if (p.f(F_CROSS) && m > 10.f) {
-          		line(l, out, { x0 + 3.f, cy }, { x1 - 3.f, cy }, 1.0f, 903);
-          		line(l, out, { cx, y0 + 3.f }, { cx, y1 - 3.f }, 1.0f, 903);
-          	}
-          }
-
-          static void decorateHazard(LevelEditorLayer* l, CCArray* out, CCRect b, Params const& p) {
-          	// декор внутри шипа: ось, маленький кристалл по центру
-          	float h = b.size.height, w = b.size.width;
-          	float cx = b.getMidX(), cy = b.getMidY();
-          	float m = std::min(w, h);
-          	if (p.f(F_FRAME) || p.f(F_CROSS)) line(l, out, { cx, b.getMinY() + 2.f }, { cx, b.getMaxY() - 3.f }, 1.4f, 901);
-          	gemOutline(l, out, cx, cy - h * 0.08f, m * 0.18f, 902);
-          	float s = m * 0.012f * 0.5f;
-          	put(l, out, { cx, cy - h * 0.08f }, s, s, 45.f, 904);
-          }
-
-          static void scatterStars(LevelEditorLayer* l, CCArray* out, CCRect b, Params const& p) {
-          	int n = 2 + (int)(2 * p.density);
-          	for (int i = 0; i < n; i++) {
-          		CCPoint pt = { Rr(b.getMinX() - 70.f, b.getMaxX() + 70.f), Rr(b.getMinY() - 70.f, b.getMaxY() + 90.f) };
-          		if (b.containsPoint(pt)) continue;
-          		if (p.f(F_SPARKLE) && R() < 0.6f) {
-          			sparkle(l, out, pt, Rr(4.f, 9.f), 904);
-          		} else {
-          			float s = Rr(0.05f, 0.1f);
-          			put(l, out, pt, s, s, 45.f, 904);
-          		}
-          	}
-          }
-
-          static int generate(LevelEditorLayer* l, CCArray* selected, Params const& p, CCArray* out) {
-          	setChannelColor(l, 901, p.c[0]);
-          	setChannelColor(l, 902, p.c[1]);
-          	setChannelColor(l, 903, p.c[2]);
-          	setChannelColor(l, 904, p.c[3]);
-          	int count = 0;
-          	for (auto obj : CCArrayExt<GameObject*>(selected)) {
-          		if (++count > 300) break;
-          		if (p.density < 1.f && R() > p.density) continue;
-          		auto b = obj->boundingBox();
-          		if (obj->m_objectType == GameObjectType::Hazard) decorateHazard(l, out, b, p);
-          		else decorateSolid(l, out, b, p);
-          		if (p.f(F_STARS) || p.f(F_SPARKLE)) scatterStars(l, out, b, p);
-          		if (out->count() > 4000) break;
-          	}
-          	return out->count();
-          }
-
-          // ===================== Круглая перетаскиваемая иконка =====================
-          class DragIcon : public CCLayer {
-          public:
-          	std::function<void()> m_onTap;
-          	CCPoint m_startTouch, m_startPos;
-          	bool m_moved = false;
-          	float m_r = 20.f;
-
-          	static DragIcon* create(std::function<void()> cb) {
-          		auto ret = new DragIcon();
-          		if (ret && ret->setup(cb)) { ret->autorelease(); return ret; }
-          		CC_SAFE_DELETE(ret);
-          		return nullptr;
-          	}
-
-          	bool setup(std::function<void()> cb) {
-          		if (!CCLayer::init()) return false;
-          		m_onTap = cb;
-          		auto dn = CCDrawNode::create();
-          		dn->drawDot({ 0.f, 0.f }, m_r + 3.f, { 0.05f, 0.05f, 0.12f, 1.f });
-          		dn->drawDot({ 0.f, 0.f }, m_r, { 0.35f, 0.3f, 0.9f, 1.f });
-          		dn->drawDot({ 0.f, 0.f }, m_r * 0.55f, { 0.7f, 0.65f, 1.f, 1.f });
-          		this->addChild(dn);
-          		auto lbl = CCLabelBMFont::create("D", "bigFont.fnt");
-          		lbl->setScale(0.5f);
-          		this->addChild(lbl);
-          		this->setTouchEnabled(true);
-          		return true;
-          	}
-
-          	void registerWithTouchDispatcher() override {
-          		CCDirector::get()->getTouchDispatcher()->addTargetedDelegate(this, -500, true);
-          	}
-
-          	bool ccTouchBegan(CCTouch* t, CCEvent*) override {
-          		if (!this->isVisible() || !this->getParent()) return false;
-          		auto p = this->getParent()->convertTouchToNodeSpace(t);
-          		if (ccpDistance(p, this->getPosition()) > m_r + 6.f) return false;
-          		m_startTouch = p;
-          		m_startPos = this->getPosition();
-          		m_moved = false;
-          		return true;
-          	}
-
-          	void ccTouchMoved(CCTouch* t, CCEvent*) override {
-          		auto p = this->getParent()->convertTouchToNodeSpace(t);
-          		if (ccpDistance(p, m_startTouch) > 8.f) m_moved = true;
-          		if (m_moved) {
-          			auto ws = CCDirector::get()->getWinSize();
-          			CCPoint np = { m_startPos.x + (p.x - m_startTouch.x), m_startPos.y + (p.y - m_startTouch.y) };
-          			np.x = std::clamp(np.x, m_r, ws.width - m_r);
-          			np.y = std::clamp(np.y, m_r, ws.height - m_r);
-          			this->setPosition(np);
-          		}
-          	}
-
-          	void ccTouchEnded(CCTouch*, CCEvent*) override {
-          		if (m_moved) {
-          			Mod::get()->setSavedValue<float>("icon_x", this->getPositionX());
-          			Mod::get()->setSavedValue<float>("icon_y", this->getPositionY());
-          		} else if (m_onTap) {
-          			m_onTap();
-          		}
-          	}
-
-          	void ccTouchCancelled(CCTouch*, CCEvent*) override {}
-          };
-
-          // ===================== Интерфейс редактора =====================
-          class $modify(DecorEditorUI, EditorUI) {
-          	struct Fields {
-          		DragIcon* icon = nullptr;
-          		CCNode* panel = nullptr;
-          		CCNode* stylePage = nullptr;
-          		CCNode* aiPage = nullptr;
-          		CCLabelBMFont* styleLabel = nullptr;
-          		TextInput* input = nullptr;
-          		bool open = false;
-          		size_t style = 0;
-          	};
-
-          	bool init(LevelEditorLayer* lel) {
-          		if (!EditorUI::init(lel)) return false;
-          		auto ws = CCDirector::get()->getWinSize();
-          		auto f = m_fields.self();
-
-          		// ---- панель ----
-          		f->panel = CCNode::create();
-          		f->panel->setVisible(false);
-          		auto bg = CCScale9Sprite::create("GJ_square01.png");
-          		bg->setContentSize({ 190.f, 140.f });
-          		f->panel->addChild(bg, -1);
-
-          		// страница стилей
-          		f->stylePage = CCNode::create();
-          		auto sm = CCMenu::create();
-          		sm->setPosition({ 0.f, 0.f });
-          		f->styleLabel = CCLabelBMFont::create(PRESETS[0].name, "bigFont.fnt");
-          		f->styleLabel->setScale(0.45f);
-          		f->styleLabel->setPosition({ 0.f, 42.f });
-          		f->stylePage->addChild(f->styleLabel);
-
-          		auto prev = CCMenuItemSpriteExtra::create(CCSprite::createWithSpriteFrameName("GJ_arrow_01_001.png"), this, menu_selector(DecorEditorUI::onPrev));
-          		prev->setPosition({ -72.f, 42.f });
-          		sm->addChild(prev);
-          		auto nsp = CCSprite::createWithSpriteFrameName("GJ_arrow_01_001.png");
-          		nsp->setFlipX(true);
-          		auto next = CCMenuItemSpriteExtra::create(nsp, this, menu_selector(DecorEditorUI::onNext));
-          		next->setPosition({ 72.f, 42.f });
-          		sm->addChild(next);
-
-          		auto apply = CCMenuItemSpriteExtra::create(
-          			ButtonSprite::create("Decor!", 80, true, "goldFont.fnt", "GJ_button_01.png", 30.f, 0.7f),
-          			this, menu_selector(DecorEditorUI::onApplyPreset));
-          		apply->setPosition({ 0.f, 5.f });
-          		sm->addChild(apply);
-
-          		auto toAI = CCMenuItemSpriteExtra::create(
-          			ButtonSprite::create("AI prompt", 80, true, "bigFont.fnt", "GJ_button_04.png", 30.f, 0.45f),
-          			this, menu_selector(DecorEditorUI::onShowAI));
-          		toAI->setPosition({ 0.f, -40.f });
-          		sm->addChild(toAI);
-          		f->stylePage->addChild(sm);
-          		f->panel->addChild(f->stylePage);
-
-          		// страница AI
-          		f->aiPage = CCNode::create();
-          		f->aiPage->setVisible(false);
-          		auto title = CCLabelBMFont::create("Опиши стиль", "bigFont.fnt");
-          		title->setScale(0.4f);
-          		title->setPosition({ 0.f, 55.f });
-          		f->aiPage->a
+          mkdir -p $(dirname mod.json)
+          base64 -d > mod.json <<'EOF_B64'
+          ewoJImdlb2RlIjogIjYuMS4wIiwKCSJnZCI6IHsKCQkid2luIjogIioiLAoJCSJhbmRyb2lkIjog
+          IioiLAoJCSJtYWMiOiAiKiIsCgkJImlvcyI6ICIqIgoJfSwKCSJpZCI6ICJ5b3VybmFtZS5xdWlj
+          a2RlY29yIiwKCSJuYW1lIjogIlF1aWNrIERlY29yIiwKCSJ2ZXJzaW9uIjogInYxLjAuMCIsCgki
+          ZGV2ZWxvcGVyIjogInlvdXJuYW1lIiwKCSJkZXNjcmlwdGlvbiI6ICLQktGL0LTQtdC70Lgg0L7Q
+          sdGK0LXQutGC0Ysg0Lgg0L3QsNC20LzQuCBEZWNvcjog0LzQvtC0INCx0YvRgdGC0YDQviDQvtGE
+          0L7RgNC80LjRgiDQuNGFINCyINCy0YvQsdGA0LDQvdC90L7QvCDRgdGC0LjQu9C1IChIZWxsLCBS
+          dXN0eSBTcGFjZSkuIiwKCSJ0YWdzIjogWyJlZGl0b3IiLCAidXRpbGl0eSJdCn0K
+          EOF_B64
+          echo "fb7954074d2f7caba7f5294553e0202b1915b539828ad063433a42e1b5239529  mod.json" | sha256sum -c - || { echo "ФАЙЛ ПОВРЕЖДЁН ПРИ ВСТАВКЕ: mod.json"; exit 1; }
+          mkdir -p $(dirname CMakeLists.txt)
+          base64 -d > CMakeLists.txt <<'EOF_B64'
+          Y21ha2VfbWluaW11bV9yZXF1aXJlZChWRVJTSU9OIDMuMjEpCnNldChDTUFLRV9DWFhfU1RBTkRB
+          UkQgMjApCnNldChDTUFLRV9DWFhfU1RBTkRBUkRfUkVRVUlSRUQgT04pCnNldChDTUFLRV9PU1hf
+          QVJDSElURUNUVVJFUyAiYXJtNjQ7eDg2XzY0IikKc2V0KENNQUtFX0NYWF9WSVNJQklMSVRZX1BS
+          RVNFVCBoaWRkZW4pCgpwcm9qZWN0KFF1aWNrRGVjb3IgVkVSU0lPTiAxLjAuMCkKCmZpbGUoR0xP
+          QiBTT1VSQ0VTIHNyYy8qLmNwcCkKYWRkX2xpYnJhcnkoJHtQUk9KRUNUX05BTUV9IFNIQVJFRCAk
+          e1NPVVJDRVN9KQoKaWYgKE5PVCBERUZJTkVEIEVOVntHRU9ERV9TREt9KQoJbWVzc2FnZShGQVRB
+          TF9FUlJPUiAiVW5hYmxlIHRvIGZpbmQgR2VvZGUgU0RLISBEZWZpbmUgR0VPREVfU0RLIGVudiB2
+          YXJpYWJsZS4iKQplbmRpZigpCmFkZF9zdWJkaXJlY3RvcnkoJEVOVntHRU9ERV9TREt9ICR7Q01B
+          S0VfQ1VSUkVOVF9CSU5BUllfRElSfS9nZW9kZSkKc2V0dXBfZ2VvZGVfbW9kKCR7UFJPSkVDVF9O
+          QU1FfSkK
+          EOF_B64
+          echo "810c84b499c026ddefcb0edcc27dae3f5a8e4741564b65b46e80ef9271246379  CMakeLists.txt" | sha256sum -c - || { echo "ФАЙЛ ПОВРЕЖДЁН ПРИ ВСТАВКЕ: CMakeLists.txt"; exit 1; }
+          mkdir -p $(dirname src/main.cpp)
+          base64 -d > src/main.cpp <<'EOF_B64'
+          I2luY2x1ZGUgPEdlb2RlL0dlb2RlLmhwcD4KI2luY2x1ZGUgPEdlb2RlL21vZGlmeS9FZGl0b3JV
+          SS5ocHA+CiNpbmNsdWRlIDxHZW9kZS91aS9UZXh0SW5wdXQuaHBwPgojaW5jbHVkZSA8cmFuZG9t
+          PgojaW5jbHVkZSA8YWxnb3JpdGhtPgojaW5jbHVkZSA8ZnVuY3Rpb25hbD4KCnVzaW5nIG5hbWVz
+          cGFjZSBnZW9kZTo6cHJlbHVkZTsKCi8vID09PT09PT09PT09PT09PT09PT09PSDQn9Cw0YDQsNC8
+          0LXRgtGA0Ysg0LPQtdC90LXRgNCw0YbQuNC4ID09PT09PT09PT09PT09PT09PT09PQplbnVtIDog
+          aW50IHsKCUZfRlJBTUUgPSAxLCBGX0RJQU1PTkQgPSAyLCBGX0RPVFMgPSA0LCBGX1NUQVJTID0g
+          OCwgRl9DUk9TUyA9IDE2LAoJRl9ET1VCTEUgPSAzMiwgRl9CUkFDS0VUID0gNjQsIEZfU1RSSVBF
+          UyA9IDEyOCwgRl9TUEFSS0xFID0gMjU2Cn07CgpzdHJ1Y3QgUGFyYW1zIHsKCWNjQ29sb3IzQiBj
+          WzRdOwoJaW50IGZsYWdzID0gRl9GUkFNRSB8IEZfRElBTU9ORCB8IEZfRE9UUzsKCWZsb2F0IGRl
+          bnNpdHkgPSAxLmY7Cglib29sIGYoaW50IG0pIGNvbnN0IHsgcmV0dXJuIChmbGFncyAmIG0pICE9
+          IDA7IH0KfTsKCnN0cnVjdCBQcmVzZXQgeyBjb25zdCBjaGFyKiBuYW1lOyBjY0NvbG9yM0IgY1s0
+          XTsgaW50IGZsYWdzOyB9OwoKc3RhdGljIGNvbnN0IFByZXNldCBQUkVTRVRTW10gPSB7Cgl7ICJI
+          ZWxsIiwgICAgICAgIHsgezExMCwxMCwxMH0sICB7MjE1LDMwLDEwfSwgIHsyNTUsMTEwLDB9LCAg
+          ezI1NSwyMTAsNzB9IH0sICBGX0ZSQU1FIHwgRl9ET1VCTEUgfCBGX0NST1NTIHwgRl9ET1RTIHwg
+          Rl9TUEFSS0xFIH0sCgl7ICJSdXN0eSBTcGFjZSIsIHsgezE1MCw3NSwzMH0sICB7MTk1LDk1LDM1
+          fSwgIHs3MCw0MCwyNX0sICAgezE5MCwyMDUsMjU1fSB9LCBGX0ZSQU1FIHwgRl9CUkFDS0VUIHwg
+          Rl9ET1RTIHwgRl9TVEFSUyB8IEZfRElBTU9ORCB9LAoJeyAiSWNlIiwgICAgICAgICB7IHsxMjAs
+          MjAwLDI1NX0sezIwMCwyNDAsMjU1fSx7NjAsMTIwLDIwMH0sIHsyNTUsMjU1LDI1NX0gfSwgRl9G
+          UkFNRSB8IEZfRElBTU9ORCB8IEZfU1BBUktMRSB8IEZfU1RBUlMgfSwKCXsgIlRveGljIiwgICAg
+          ICAgeyB7NDAsMTYwLDQwfSwgIHsxMjAsMjU1LDYwfSwgezIwLDgwLDMwfSwgICB7MjMwLDI1NSwx
+          MjB9IH0sIEZfRlJBTUUgfCBGX1NUUklQRVMgfCBGX0RPVFMgfCBGX0NST1NTIH0sCgl7ICJDYW5k
+          eSIsICAgICAgIHsgezI1NSw5MCwxNzB9LCB7MjU1LDE3MCwyMjB9LHsxNDAsNjAsMjAwfSwgezI1
+          NSwyNTUsMjU1fSB9LCBGX0ZSQU1FIHwgRl9ET1VCTEUgfCBGX1NUUklQRVMgfCBGX0RJQU1PTkQg
+          fSwKCXsgIkFtZXRoeXN0IiwgICAgeyB7MTEwLDUwLDE5MH0sIHsxNzAsMTEwLDI1NX0sezUwLDIw
+          LDEwMH0sICB7MjMwLDIwMCwyNTV9IH0sIEZfRlJBTUUgfCBGX0JSQUNLRVQgfCBGX0RJQU1PTkQg
+          fCBGX1NQQVJLTEUgfCBGX0NST1NTIH0sCn07CnN0YXRpYyBjb25zdCBzaXplX3QgUFJFU0VUX0NP
+          VU5UID0gc2l6ZW9mKFBSRVNFVFMpIC8gc2l6ZW9mKFBSRVNFVFNbMF0pOwoKc3RhdGljIFBhcmFt
+          cyBmcm9tUHJlc2V0KFByZXNldCBjb25zdCYgcCkgewoJUGFyYW1zIHI7Cglmb3IgKGludCBpID0g
+          MDsgaSA8IDQ7IGkrKykgci5jW2ldID0gcC5jW2ldOwoJci5mbGFncyA9IHAuZmxhZ3M7CglyZXR1
+          cm4gcjsKfQoKLy8gPT09PT09PT09PT09PT09PT09PT09INCg0LDQt9Cx0L7RgCDRgtC10LrRgdGC
+          0L7QstC+0LPQviDQt9Cw0L/RgNC+0YHQsCA9PT09PT09PT09PT09PT09PT09PT0Kc3RhdGljIHN0
+          ZDo6c3RyaW5nIGxvd2VyKHN0ZDo6c3RyaW5nIGNvbnN0JiBzKSB7CglzdGQ6OnN0cmluZyByOwoJ
+          Zm9yIChzaXplX3QgaSA9IDA7IGkgPCBzLnNpemUoKTsgaSsrKSB7CgkJdW5zaWduZWQgY2hhciBj
+          ID0gc1tpXTsKCQlpZiAoYyA8IDEyOCkgeyByICs9IChjaGFyKXRvbG93ZXIoYyk7IH0KCQllbHNl
+          IGlmIChjID09IDB4RDAgJiYgaSArIDEgPCBzLnNpemUoKSkgewoJCQl1bnNpZ25lZCBjaGFyIGQg
+          PSBzW2kgKyAxXTsKCQkJaWYgKGQgPj0gMHg5MCAmJiBkIDw9IDB4OUYpIHsgciArPSAoY2hhcikw
+          eEQwOyByICs9IChjaGFyKShkICsgMHgyMCk7IH0KCQkJZWxzZSBpZiAoZCA+PSAweEEwICYmIGQg
+          PD0gMHhBRikgeyByICs9IChjaGFyKTB4RDE7IHIgKz0gKGNoYXIpKGQgLSAweDIwKTsgfQoJCQll
+          bHNlIHsgciArPSAoY2hhciljOyByICs9IChjaGFyKWQ7IH0KCQkJaSsrOwoJCX0gZWxzZSByICs9
+          IChjaGFyKWM7Cgl9CglyZXR1cm4gcjsKfQoKc3RhdGljIGJvb2wgaGFzKHN0ZDo6c3RyaW5nIGNv
+          bnN0JiB0LCBzdGQ6OmluaXRpYWxpemVyX2xpc3Q8Y29uc3QgY2hhcio+IGtleXMpIHsKCWZvciAo
+          YXV0byBrIDoga2V5cykgaWYgKHQuZmluZChrKSAhPSBzdGQ6OnN0cmluZzo6bnBvcykgcmV0dXJu
+          IHRydWU7CglyZXR1cm4gZmFsc2U7Cn0KCnN0YXRpYyBQYXJhbXMgcGFyc2VQcm9tcHQoc3RkOjpz
+          dHJpbmcgY29uc3QmIHJhdykgewoJYXV0byB0ID0gbG93ZXIocmF3KTsKCWludCBpZHggPSAwOyAv
+          LyBIZWxsINC/0L4g0YPQvNC+0LvRh9Cw0L3QuNGOCglpZiAoaGFzKHQsIHsgImhlbGwiLCAi0LDQ
+          tNGB0LoiLCAi0LrRgNCw0YHQvSIsICJyZWQiLCAi0LrRgNC+0LIiLCAiZGVtb24iLCAi0LTQtdC8
+          0L7QvSIgfSkpIGlkeCA9IDA7CgllbHNlIGlmIChoYXModCwgeyAiaWNlIiwgItC70LXQtCIsICLQ
+          u9GR0LQiLCAi0YHQvdC10LMiLCAi0YXQvtC70L7QtCIsICJmcm9zdCIgfSkpIGlkeCA9IDI7Cgll
+          bHNlIGlmIChoYXModCwgeyAidG94aWMiLCAi0YLQvtC60YEiLCAi0LfQtdC70LXQvSIsICLQt9C1
+          0LvRkdC9IiwgImdyZWVuIiwgItC60LjRgdC70L7RgiIsICJhY2lkIiB9KSkgaWR4ID0gMzsKCWVs
+          c2UgaWYgKGhhcyh0LCB7ICJjYW5keSIsICLRgNC+0LfQvtCyIiwgInBpbmsiLCAi0LrQvtC90YTQ
+          tdGCIiwgItGB0LvQsNC00LoiIH0pKSBpZHggPSA0OwoJZWxzZSBpZiAoaGFzKHQsIHsgInB1cnBs
+          ZSIsICLRhNC40L7Qu9C10YIiLCAiYW1ldGh5c3QiLCAi0LDQvNC10YLQuNGB0YIiIH0pKSBpZHgg
+          PSA1OwoJZWxzZSBpZiAoaGFzKHQsIHsgInNwYWNlIiwgItC60L7RgdC80L7RgSIsICJnYWxheHki
+          LCAi0LPQsNC70LDQutGCIiwgItC30LLQtdC30LQiLCAi0LfQstGR0LfQtCIsICJydXN0IiwgItGA
+          0LbQsNCyIiB9KSkgaWR4ID0gMTsKCVBhcmFtcyBwID0gZnJvbVByZXNldChQUkVTRVRTW2lkeF0p
+          OwoKCS8vINGA0LbQsNCy0YvQuSDQutC+0YHQvNC+0YEg0LjQu9C4INC/0YDQvtGB0YLQviDRgNC2
+          0LDQstGH0LjQvdCwCglpZiAoaGFzKHQsIHsgInJ1c3QiLCAi0YDQttCw0LIiIH0pICYmIGlkeCAh
+          PSAxKSB7CgkJcC5jWzBdID0geyAxNTAsIDc1LCAzMCB9OyBwLmNbMV0gPSB7IDE5NSwgOTUsIDM1
+          IH07IHAuY1syXSA9IHsgNzAsIDQwLCAyNSB9OwoJfQoJaWYgKGhhcyh0LCB7ICJnb2xkIiwgItC3
+          0L7Qu9C+0YIiLCAieWVsbG93IiwgItC20LXQu9GCIiwgItC20ZHQu9GCIiB9KSkgewoJCXAuY1sw
+          XSA9IHsgMTcwLCAxMjAsIDIwIH07IHAuY1sxXSA9IHsgMjU1LCAyMDAsIDQwIH07IHAuY1syXSA9
+          IHsgMTEwLCA3MCwgMTAgfTsgcC5jWzNdID0geyAyNTUsIDI0NSwgMTcwIH07Cgl9CglpZiAoaGFz
+          KHQsIHsgImRhcmsiLCAi0YLQtdC80L0iLCAi0YLRkdC80L0iLCAiYmxhY2siLCAi0YfRkdGA0L0i
+          LCAi0YfQtdGA0L0iIH0pKSB7CgkJZm9yIChpbnQgaSA9IDA7IGkgPCAzOyBpKyspIHsgcC5jW2ld
+          LnIgLz0gMjsgcC5jW2ldLmcgLz0gMjsgcC5jW2ldLmIgLz0gMjsgfQoJfQoKCS8vINGE0L7RgNC8
+          0YsKCWludCBmbCA9IDA7CglpZiAoaGFzKHQsIHsgImZyYW1lIiwgIm91dGxpbmUiLCAi0YDQsNC8
+          0LoiLCAi0LrQvtC90YLRg9GAIiB9KSkgZmwgfD0gRl9GUkFNRTsKCWlmIChoYXModCwgeyAiZGlh
+          bW9uZCIsICLRgNC+0LzQsSIsICJjcnlzdGFsIiwgItC60YDQuNGB0YLQsNC70LsiLCAiZ2VtIiwg
+          ItGB0LDQvNC+0YbQstC10YIiIH0pKSBmbCB8PSBGX0RJQU1PTkQ7CglpZiAoaGFzKHQsIHsgImRv
+          dCIsICJyaXZldCIsICLRgtC+0YfQuiIsICLQt9Cw0LrQu9C10L8iIH0pKSBmbCB8PSBGX0RPVFM7
+          CglpZiAoaGFzKHQsIHsgInN0YXIiLCAi0LfQstC10LfQtCIsICLQt9Cy0ZHQt9C0IiwgInNwYWNl
+          IiwgItC60L7RgdC80L7RgSIgfSkpIGZsIHw9IEZfU1RBUlM7CglpZiAoaGFzKHQsIHsgImNyb3Nz
+          IiwgItC60YDQtdGB0YIiLCAi0LvQuNC90LjQuCIsICJsaW5lcyIgfSkpIGZsIHw9IEZfQ1JPU1M7
+          CglpZiAoaGFzKHQsIHsgImRvdWJsZSIsICLQtNCy0L7QudC9IiB9KSkgZmwgfD0gRl9ET1VCTEU7
+          CglpZiAoaGFzKHQsIHsgImJyYWNrZXQiLCAi0YPQs9C+0LsiLCAi0YPQs9C70YsiIH0pKSBmbCB8
+          PSBGX0JSQUNLRVQ7CglpZiAoaGFzKHQsIHsgInN0cmlwZSIsICLQv9C+0LvQvtGBIiwgItGI0YLR
+          gNC40YUiIH0pKSBmbCB8PSBGX1NUUklQRVM7CglpZiAoaGFzKHQsIHsgInNwYXJrbGUiLCAi0LjR
+          gdC60YAiLCAi0LHQu9C10YHQuiIsICLRgdCy0LXRhyIsICJnbG93IiB9KSkgZmwgfD0gRl9TUEFS
+          S0xFOwoJaWYgKGZsKSBwLmZsYWdzID0gZmw7CgoJLy8g0L/Qu9C+0YLQvdC+0YHRgtGMCglpZiAo
+          aGFzKHQsIHsgItC80L3QvtCz0L4iLCAibG90IiwgImRlbnNlIiwgItCz0YPRgdGCIiwgItCx0L7Q
+          s9Cw0YIiIH0pKSBwLmRlbnNpdHkgPSAxLmY7CglpZiAoaGFzKHQsIHsgItC80LDQu9C+IiwgImZl
+          dyIsICJzcGFyc2UiLCAi0LzQuNC90LjQvNCw0LsiLCAi0YfRg9GC0YwiIH0pKSBwLmRlbnNpdHkg
+          PSAwLjVmOwoJcmV0dXJuIHA7Cn0KCi8vID09PT09PT09PT09PT09PT09PT09PSDQk9C10L3QtdGA
+          0LDRhtC40Y8gPT09PT09PT09PT09PT09PT09PT09CnN0YXRpYyBzdGQ6Om10MTk5MzcgZ19ybmd7
+          IHN0ZDo6cmFuZG9tX2RldmljZXt9KCkgfTsKc3RhdGljIGZsb2F0IFIoKSB7IHJldHVybiBzdGQ6
+          OnVuaWZvcm1fcmVhbF9kaXN0cmlidXRpb248ZmxvYXQ+KDAuZiwgMS5mKShnX3JuZyk7IH0Kc3Rh
+          dGljIGZsb2F0IFJyKGZsb2F0IGEsIGZsb2F0IGIpIHsgcmV0dXJuIGEgKyBSKCkgKiAoYiAtIGEp
+          OyB9CgpzdGF0aWMgdm9pZCBzZXRDaGFubmVsQ29sb3IoTGV2ZWxFZGl0b3JMYXllciogbCwgaW50
+          IGNoLCBjY0NvbG9yM0IgYykgewoJaWYgKCFsLT5tX2VmZmVjdE1hbmFnZXIpIHJldHVybjsKCWlm
+          IChhdXRvIGEgPSBsLT5tX2VmZmVjdE1hbmFnZXItPmdldENvbG9yQWN0aW9uKGNoKSkgYS0+bV9j
+          b2xvciA9IGM7Cn0KCi8vIDEgPSDRgdGC0LDQvdC00LDRgNGC0L3Ri9C5INCx0LvQvtC6LiDQmNC3
+          INC90LXQs9C+INGB0YLRgNC+0LjQvCDQu9GO0LHRi9C1INGE0L7RgNC80Ys6INC70LjQvdC40Lgs
+          INGA0L7QvNCx0YssINGC0L7Rh9C60LguCnN0YXRpYyB2b2lkIHB1dChMZXZlbEVkaXRvckxheWVy
+          KiBsLCBDQ0FycmF5KiBvdXQsIENDUG9pbnQgcG9zLCBmbG9hdCBzeCwgZmxvYXQgc3ksIGZsb2F0
+          IHJvdCwgaW50IGNoKSB7CglhdXRvIG8gPSBsLT5jcmVhdGVPYmplY3QoMSwgcG9zLCBmYWxzZSk7
+          CglpZiAoIW8pIHJldHVybjsKCW8tPnNldFNjYWxlWChzeCk7CglvLT5zZXRTY2FsZVkoc3kpOwoJ
+          by0+c2V0Um90YXRpb24ocm90KTsKCW8tPm1faXNOb1RvdWNoID0gdHJ1ZTsgLy8g0YfQuNGB0YLR
+          i9C5INC00LXQutC+0YAsINC90LUg0LzQtdGI0LDQtdGCINC/0YDQvtGF0L7QtNC40YLRjAoJaWYg
+          KG8tPm1fYmFzZUNvbG9yKSBvLT5tX2Jhc2VDb2xvci0+bV9jb2xvcklEID0gY2g7CglpZiAoby0+
+          bV9kZXRhaWxDb2xvcikgby0+bV9kZXRhaWxDb2xvci0+bV9jb2xvcklEID0gY2g7CglvdXQtPmFk
+          ZE9iamVjdChvKTsKfQoKc3RhdGljIHZvaWQgbGluZShMZXZlbEVkaXRvckxheWVyKiBsLCBDQ0Fy
+          cmF5KiBvdXQsIENDUG9pbnQgYSwgQ0NQb2ludCBiLCBmbG9hdCB0aGljaywgaW50IGNoKSB7CglD
+          Q1BvaW50IG1pZCA9IHsgKGEueCArIGIueCkgLyAyLmYsIChhLnkgKyBiLnkpIC8gMi5mIH07Cglm
+          bG9hdCBsZW4gPSBjY3BEaXN0YW5jZShhLCBiKTsKCWZsb2F0IGFuZyA9IC1DQ19SQURJQU5TX1RP
+          X0RFR1JFRVMoYXRhbjJmKGIueSAtIGEueSwgYi54IC0gYS54KSk7CglwdXQobCwgb3V0LCBtaWQs
+          IGxlbiAvIDMwLmYsIHRoaWNrIC8gMzAuZiwgYW5nLCBjaCk7Cn0KCnN0YXRpYyB2b2lkIGdlbU91
+          dGxpbmUoTGV2ZWxFZGl0b3JMYXllciogbCwgQ0NBcnJheSogb3V0LCBmbG9hdCBjeCwgZmxvYXQg
+          Y3ksIGZsb2F0IHIsIGludCBjaCkgewoJbGluZShsLCBvdXQsIHsgY3gsIGN5ICsgciB9LCB7IGN4
+          ICsgciwgY3kgfSwgMS40ZiwgY2gpOwoJbGluZShsLCBvdXQsIHsgY3ggKyByLCBjeSB9LCB7IGN4
+          LCBjeSAtIHIgfSwgMS40ZiwgY2gpOwoJbGluZShsLCBvdXQsIHsgY3gsIGN5IC0gciB9LCB7IGN4
+          IC0gciwgY3kgfSwgMS40ZiwgY2gpOwoJbGluZShsLCBvdXQsIHsgY3ggLSByLCBjeSB9LCB7IGN4
+          LCBjeSArIHIgfSwgMS40ZiwgY2gpOwp9CgpzdGF0aWMgdm9pZCBzcGFya2xlKExldmVsRWRpdG9y
+          TGF5ZXIqIGwsIENDQXJyYXkqIG91dCwgQ0NQb2ludCBjLCBmbG9hdCBsZW4sIGludCBjaCkgewoJ
+          Ly8g0YfQtdGC0YvRgNGR0YXQutC+0L3QtdGH0L3QsNGPINCx0LvQtdGB0YLRj9GJ0LDRjyDQt9Cy
+          0ZHQt9C00L7Rh9C60LAg0LjQtyDQtNCy0YPRhSDRgtC+0L3QutC40YUg0LvQuNC90LjQuQoJbGlu
+          ZShsLCBvdXQsIHsgYy54IC0gbGVuLCBjLnkgfSwgeyBjLnggKyBsZW4sIGMueSB9LCAxLjFmLCBj
+          aCk7CglsaW5lKGwsIG91dCwgeyBjLngsIGMueSAtIGxlbiB9LCB7IGMueCwgYy55ICsgbGVuIH0s
+          IDEuMWYsIGNoKTsKCXB1dChsLCBvdXQsIGMsIDAuMDdmLCAwLjA3ZiwgNDUuZiwgOTA0KTsKfQoK
+          c3RhdGljIHZvaWQgZGVjb3JhdGVTb2xpZChMZXZlbEVkaXRvckxheWVyKiBsLCBDQ0FycmF5KiBv
+          dXQsIENDUmVjdCBiLCBQYXJhbXMgY29uc3QmIHApIHsKCWZsb2F0IHcgPSBiLnNpemUud2lkdGgs
+          IGggPSBiLnNpemUuaGVpZ2h0LCBtID0gc3RkOjptaW4odywgaCk7CglmbG9hdCBjeCA9IGIuZ2V0
+          TWlkWCgpLCBjeSA9IGIuZ2V0TWlkWSgpOwoJZmxvYXQgaW5zZXQgPSBzdGQ6Om1pbig1LmYsIG0g
+          KiAwLjE4Zik7CglmbG9hdCB4MCA9IGIuZ2V0TWluWCgpICsgaW5zZXQsIHgxID0gYi5nZXRNYXhY
+          KCkgLSBpbnNldDsKCWZsb2F0IHkwID0gYi5nZXRNaW5ZKCkgKyBpbnNldCwgeTEgPSBiLmdldE1h
+          eFkoKSAtIGluc2V0OwoKCWlmIChwLmYoRl9GUkFNRSkgJiYgbSA+IDEwLmYpIHsKCQlsaW5lKGws
+          IG91dCwgeyB4MCwgeTEgfSwgeyB4MSwgeTEgfSwgMS44ZiwgOTAxKTsKCQlsaW5lKGwsIG91dCwg
+          eyB4MCwgeTAgfSwgeyB4MSwgeTAgfSwgMS44ZiwgOTAxKTsKCQlsaW5lKGwsIG91dCwgeyB4MCwg
+          eTAgfSwgeyB4MCwgeTEgfSwgMS44ZiwgOTAxKTsKCQlsaW5lKGwsIG91dCwgeyB4MSwgeTAgfSwg
+          eyB4MSwgeTEgfSwgMS44ZiwgOTAxKTsKCX0KCWlmIChwLmYoRl9ET1VCTEUpICYmIG0gPiAxNi5m
+          KSB7CgkJZmxvYXQgaTIgPSBpbnNldCArIDMuZjsKCQlmbG9hdCBheDAgPSBiLmdldE1pblgoKSAr
+          IGkyLCBheDEgPSBiLmdldE1heFgoKSAtIGkyLCBheTAgPSBiLmdldE1pblkoKSArIGkyLCBheTEg
+          PSBiLmdldE1heFkoKSAtIGkyOwoJCWxpbmUobCwgb3V0LCB7IGF4MCwgYXkxIH0sIHsgYXgxLCBh
+          eTEgfSwgMS4wZiwgOTAyKTsKCQlsaW5lKGwsIG91dCwgeyBheDAsIGF5MCB9LCB7IGF4MSwgYXkw
+          IH0sIDEuMGYsIDkwMik7CgkJbGluZShsLCBvdXQsIHsgYXgwLCBheTAgfSwgeyBheDAsIGF5MSB9
+          LCAxLjBmLCA5MDIpOwoJCWxpbmUobCwgb3V0LCB7IGF4MSwgYXkwIH0sIHsgYXgxLCBheTEgfSwg
+          MS4wZiwgOTAyKTsKCX0KCWlmIChwLmYoRl9CUkFDS0VUKSAmJiBtID4gMTAuZikgewoJCWZsb2F0
+          IG8gPSBpbnNldCAtIDIuNWYsIGxlbiA9IHN0ZDo6bWluKDguZiwgbSAqIDAuM2YpOwoJCWZsb2F0
+          IGJ4MCA9IGIuZ2V0TWluWCgpICsgbywgYngxID0gYi5nZXRNYXhYKCkgLSBvLCBieTAgPSBiLmdl
+          dE1pblkoKSArIG8sIGJ5MSA9IGIuZ2V0TWF4WSgpIC0gbzsKCQlsaW5lKGwsIG91dCwgeyBieDAs
+          IGJ5MCB9LCB7IGJ4MCArIGxlbiwgYnkwIH0sIDIuMmYsIDkwMik7CgkJbGluZShsLCBvdXQsIHsg
+          YngwLCBieTAgfSwgeyBieDAsIGJ5MCArIGxlbiB9LCAyLjJmLCA5MDIpOwoJCWxpbmUobCwgb3V0
+          LCB7IGJ4MSwgYnkwIH0sIHsgYngxIC0gbGVuLCBieTAgfSwgMi4yZiwgOTAyKTsKCQlsaW5lKGws
+          IG91dCwgeyBieDEsIGJ5MCB9LCB7IGJ4MSwgYnkwICsgbGVuIH0sIDIuMmYsIDkwMik7CgkJbGlu
+          ZShsLCBvdXQsIHsgYngwLCBieTEgfSwgeyBieDAgKyBsZW4sIGJ5MSB9LCAyLjJmLCA5MDIpOwoJ
+          CWxpbmUobCwgb3V0LCB7IGJ4MCwgYnkxIH0sIHsgYngwLCBieTEgLSBsZW4gfSwgMi4yZiwgOTAy
+          KTsKCQlsaW5lKGwsIG91dCwgeyBieDEsIGJ5MSB9LCB7IGJ4MSAtIGxlbiwgYnkxIH0sIDIuMmYs
+          IDkwMik7CgkJbGluZShsLCBvdXQsIHsgYngxLCBieTEgfSwgeyBieDEsIGJ5MSAtIGxlbiB9LCAy
+          LjJmLCA5MDIpOwoJfQoJaWYgKHAuZihGX1NUUklQRVMpICYmIG0gPiAxNC5mKSB7CgkJLy8g0LTQ
+          uNCw0LPQvtC90LDQu9GM0L3QsNGPINGI0YLRgNC40YXQvtCy0LrQsCDQsiDRg9Cz0LvRgywg0LrQ
+          sNC6INGDIENhbmR5CgkJZm9yIChmbG9hdCBrID0gNS5mOyBrIDw9IG0gKiAwLjU1ZjsgayArPSA0
+          LjVmKSB7CgkJCWxpbmUobCwgb3V0LCB7IHgxIC0gaywgeTAgfSwgeyB4MSwgeTAgKyBrIH0sIDEu
+          MWYsIDkwMyk7CgkJfQoJfQoJaWYgKHAuZihGX0RJQU1PTkQpKSB7CgkJZmxvYXQgciA9IG0gKiAw
+          LjNmOwoJCWdlbU91dGxpbmUobCwgb3V0LCBjeCwgY3ksIHIsIDkwMik7CgkJZmxvYXQgcyA9IG0g
+          KiAwLjAxNDFmICogMC41NWY7CgkJcHV0KGwsIG91dCwgeyBjeCwgY3kgfSwgcywgcywgNDUuZiwg
+          OTA0KTsKCX0KCWlmIChwLmYoRl9ET1RTKSAmJiBtID4gMTAuZikgewoJCWZsb2F0IHMgPSAwLjA3
+          ZjsKCQlwdXQobCwgb3V0LCB7IHgwICsgMi5mLCB5MCArIDIuZiB9LCBzLCBzLCA0NS5mLCA5MDMp
+          OwoJCXB1dChsLCBvdXQsIHsgeDEgLSAyLmYsIHkwICsgMi5mIH0sIHMsIHMsIDQ1LmYsIDkwMyk7
+          CgkJcHV0KGwsIG91dCwgeyB4MCArIDIuZiwgeTEgLSAyLmYgfSwgcywgcywgNDUuZiwgOTAzKTsK
+          CQlwdXQobCwgb3V0LCB7IHgxIC0gMi5mLCB5MSAtIDIuZiB9LCBzLCBzLCA0NS5mLCA5MDMpOwoJ
+          fQoJaWYgKHAuZihGX0NST1NTKSAmJiBtID4gMTAuZikgewoJCWxpbmUobCwgb3V0LCB7IHgwICsg
+          My5mLCBjeSB9LCB7IHgxIC0gMy5mLCBjeSB9LCAxLjBmLCA5MDMpOwoJCWxpbmUobCwgb3V0LCB7
+          IGN4LCB5MCArIDMuZiB9LCB7IGN4LCB5MSAtIDMuZiB9LCAxLjBmLCA5MDMpOwoJfQp9CgpzdGF0
+          aWMgdm9pZCBkZWNvcmF0ZUhhemFyZChMZXZlbEVkaXRvckxheWVyKiBsLCBDQ0FycmF5KiBvdXQs
+          IENDUmVjdCBiLCBQYXJhbXMgY29uc3QmIHApIHsKCS8vINC00LXQutC+0YAg0LLQvdGD0YLRgNC4
+          INGI0LjQv9CwOiDQvtGB0YwsINC80LDQu9C10L3RjNC60LjQuSDQutGA0LjRgdGC0LDQu9C7INC/
+          0L4g0YbQtdC90YLRgNGDCglmbG9hdCBoID0gYi5zaXplLmhlaWdodCwgdyA9IGIuc2l6ZS53aWR0
+          aDsKCWZsb2F0IGN4ID0gYi5nZXRNaWRYKCksIGN5ID0gYi5nZXRNaWRZKCk7CglmbG9hdCBtID0g
+          c3RkOjptaW4odywgaCk7CglpZiAocC5mKEZfRlJBTUUpIHx8IHAuZihGX0NST1NTKSkgbGluZShs
+          LCBvdXQsIHsgY3gsIGIuZ2V0TWluWSgpICsgMi5mIH0sIHsgY3gsIGIuZ2V0TWF4WSgpIC0gMy5m
+          IH0sIDEuNGYsIDkwMSk7CglnZW1PdXRsaW5lKGwsIG91dCwgY3gsIGN5IC0gaCAqIDAuMDhmLCBt
+          ICogMC4xOGYsIDkwMik7CglmbG9hdCBzID0gbSAqIDAuMDEyZiAqIDAuNWY7CglwdXQobCwgb3V0
+          LCB7IGN4LCBjeSAtIGggKiAwLjA4ZiB9LCBzLCBzLCA0NS5mLCA5MDQpOwp9CgpzdGF0aWMgdm9p
+          ZCBzY2F0dGVyU3RhcnMoTGV2ZWxFZGl0b3JMYXllciogbCwgQ0NBcnJheSogb3V0LCBDQ1JlY3Qg
+          YiwgUGFyYW1zIGNvbnN0JiBwKSB7CglpbnQgbiA9IDIgKyAoaW50KSgyICogcC5kZW5zaXR5KTsK
+          CWZvciAoaW50IGkgPSAwOyBpIDwgbjsgaSsrKSB7CgkJQ0NQb2ludCBwdCA9IHsgUnIoYi5nZXRN
+          aW5YKCkgLSA3MC5mLCBiLmdldE1heFgoKSArIDcwLmYpLCBScihiLmdldE1pblkoKSAtIDcwLmYs
+          IGIuZ2V0TWF4WSgpICsgOTAuZikgfTsKCQlpZiAoYi5jb250YWluc1BvaW50KHB0KSkgY29udGlu
+          dWU7CgkJaWYgKHAuZihGX1NQQVJLTEUpICYmIFIoKSA8IDAuNmYpIHsKCQkJc3BhcmtsZShsLCBv
+          dXQsIHB0LCBScig0LmYsIDkuZiksIDkwNCk7CgkJfSBlbHNlIHsKCQkJZmxvYXQgcyA9IFJyKDAu
+          MDVmLCAwLjFmKTsKCQkJcHV0KGwsIG91dCwgcHQsIHMsIHMsIDQ1LmYsIDkwNCk7CgkJfQoJfQp9
+          CgpzdGF0aWMgaW50IGdlbmVyYXRlKExldmVsRWRpdG9yTGF5ZXIqIGwsIENDQXJyYXkqIHNlbGVj
+          dGVkLCBQYXJhbXMgY29uc3QmIHAsIENDQXJyYXkqIG91dCkgewoJc2V0Q2hhbm5lbENvbG9yKGws
+          IDkwMSwgcC5jWzBdKTsKCXNldENoYW5uZWxDb2xvcihsLCA5MDIsIHAuY1sxXSk7CglzZXRDaGFu
+          bmVsQ29sb3IobCwgOTAzLCBwLmNbMl0pOwoJc2V0Q2hhbm5lbENvbG9yKGwsIDkwNCwgcC5jWzNd
+          KTsKCWludCBjb3VudCA9IDA7Cglmb3IgKGF1dG8gb2JqIDogQ0NBcnJheUV4dDxHYW1lT2JqZWN0
+          Kj4oc2VsZWN0ZWQpKSB7CgkJaWYgKCsrY291bnQgPiAzMDApIGJyZWFrOwoJCWlmIChwLmRlbnNp
+          dHkgPCAxLmYgJiYgUigpID4gcC5kZW5zaXR5KSBjb250aW51ZTsKCQlhdXRvIGIgPSBvYmotPmJv
+          dW5kaW5nQm94KCk7CgkJaWYgKG9iai0+bV9vYmplY3RUeXBlID09IEdhbWVPYmplY3RUeXBlOjpI
+          YXphcmQpIGRlY29yYXRlSGF6YXJkKGwsIG91dCwgYiwgcCk7CgkJZWxzZSBkZWNvcmF0ZVNvbGlk
+          KGwsIG91dCwgYiwgcCk7CgkJaWYgKHAuZihGX1NUQVJTKSB8fCBwLmYoRl9TUEFSS0xFKSkgc2Nh
+          dHRlclN0YXJzKGwsIG91dCwgYiwgcCk7CgkJaWYgKG91dC0+Y291bnQoKSA+IDQwMDApIGJyZWFr
+          OwoJfQoJcmV0dXJuIG91dC0+Y291bnQoKTsKfQoKLy8gPT09PT09PT09PT09PT09PT09PT09INCa
+          0YDRg9Cz0LvQsNGPINC/0LXRgNC10YLQsNGB0LrQuNCy0LDQtdC80LDRjyDQuNC60L7QvdC60LAg
+          PT09PT09PT09PT09PT09PT09PT09CmNsYXNzIERyYWdJY29uIDogcHVibGljIENDTGF5ZXIgewpw
+          dWJsaWM6CglzdGQ6OmZ1bmN0aW9uPHZvaWQoKT4gbV9vblRhcDsKCUNDUG9pbnQgbV9zdGFydFRv
+          dWNoLCBtX3N0YXJ0UG9zOwoJYm9vbCBtX21vdmVkID0gZmFsc2U7CglmbG9hdCBtX3IgPSAyMC5m
+          OwoKCXN0YXRpYyBEcmFnSWNvbiogY3JlYXRlKHN0ZDo6ZnVuY3Rpb248dm9pZCgpPiBjYikgewoJ
+          CWF1dG8gcmV0ID0gbmV3IERyYWdJY29uKCk7CgkJaWYgKHJldCAmJiByZXQtPnNldHVwKGNiKSkg
+          eyByZXQtPmF1dG9yZWxlYXNlKCk7IHJldHVybiByZXQ7IH0KCQlDQ19TQUZFX0RFTEVURShyZXQp
+          OwoJCXJldHVybiBudWxscHRyOwoJfQoKCWJvb2wgc2V0dXAoc3RkOjpmdW5jdGlvbjx2b2lkKCk+
+          IGNiKSB7CgkJaWYgKCFDQ0xheWVyOjppbml0KCkpIHJldHVybiBmYWxzZTsKCQltX29uVGFwID0g
+          Y2I7CgkJYXV0byBkbiA9IENDRHJhd05vZGU6OmNyZWF0ZSgpOwoJCWRuLT5kcmF3RG90KHsgMC5m
+          LCAwLmYgfSwgbV9yICsgMy5mLCB7IDAuMDVmLCAwLjA1ZiwgMC4xMmYsIDEuZiB9KTsKCQlkbi0+
+          ZHJhd0RvdCh7IDAuZiwgMC5mIH0sIG1fciwgeyAwLjM1ZiwgMC4zZiwgMC45ZiwgMS5mIH0pOwoJ
+          CWRuLT5kcmF3RG90KHsgMC5mLCAwLmYgfSwgbV9yICogMC41NWYsIHsgMC43ZiwgMC42NWYsIDEu
+          ZiwgMS5mIH0pOwoJCXRoaXMtPmFkZENoaWxkKGRuKTsKCQlhdXRvIGxibCA9IENDTGFiZWxCTUZv
+          bnQ6OmNyZWF0ZSgiRCIsICJiaWdGb250LmZudCIpOwoJCWxibC0+c2V0U2NhbGUoMC41Zik7CgkJ
+          dGhpcy0+YWRkQ2hpbGQobGJsKTsKCQl0aGlzLT5zZXRUb3VjaEVuYWJsZWQodHJ1ZSk7CgkJcmV0
+          dXJuIHRydWU7Cgl9CgoJdm9pZCByZWdpc3RlcldpdGhUb3VjaERpc3BhdGNoZXIoKSBvdmVycmlk
+          ZSB7CgkJQ0NEaXJlY3Rvcjo6Z2V0KCktPmdldFRvdWNoRGlzcGF0Y2hlcigpLT5hZGRUYXJnZXRl
+          ZERlbGVnYXRlKHRoaXMsIC01MDAsIHRydWUpOwoJfQoKCWJvb2wgY2NUb3VjaEJlZ2FuKENDVG91
+          Y2gqIHQsIENDRXZlbnQqKSBvdmVycmlkZSB7CgkJaWYgKCF0aGlzLT5pc1Zpc2libGUoKSB8fCAh
+          dGhpcy0+Z2V0UGFyZW50KCkpIHJldHVybiBmYWxzZTsKCQlhdXRvIHAgPSB0aGlzLT5nZXRQYXJl
+          bnQoKS0+Y29udmVydFRvdWNoVG9Ob2RlU3BhY2UodCk7CgkJaWYgKGNjcERpc3RhbmNlKHAsIHRo
+          aXMtPmdldFBvc2l0aW9uKCkpID4gbV9yICsgNi5mKSByZXR1cm4gZmFsc2U7CgkJbV9zdGFydFRv
+          dWNoID0gcDsKCQltX3N0YXJ0UG9zID0gdGhpcy0+Z2V0UG9zaXRpb24oKTsKCQltX21vdmVkID0g
+          ZmFsc2U7CgkJcmV0dXJuIHRydWU7Cgl9CgoJdm9pZCBjY1RvdWNoTW92ZWQoQ0NUb3VjaCogdCwg
+          Q0NFdmVudCopIG92ZXJyaWRlIHsKCQlhdXRvIHAgPSB0aGlzLT5nZXRQYXJlbnQoKS0+Y29udmVy
+          dFRvdWNoVG9Ob2RlU3BhY2UodCk7CgkJaWYgKGNjcERpc3RhbmNlKHAsIG1fc3RhcnRUb3VjaCkg
+          PiA4LmYpIG1fbW92ZWQgPSB0cnVlOwoJCWlmIChtX21vdmVkKSB7CgkJCWF1dG8gd3MgPSBDQ0Rp
+          cmVjdG9yOjpnZXQoKS0+Z2V0V2luU2l6ZSgpOwoJCQlDQ1BvaW50IG5wID0geyBtX3N0YXJ0UG9z
+          LnggKyAocC54IC0gbV9zdGFydFRvdWNoLngpLCBtX3N0YXJ0UG9zLnkgKyAocC55IC0gbV9zdGFy
+          dFRvdWNoLnkpIH07CgkJCW5wLnggPSBzdGQ6OmNsYW1wKG5wLngsIG1fciwgd3Mud2lkdGggLSBt
+          X3IpOwoJCQlucC55ID0gc3RkOjpjbGFtcChucC55LCBtX3IsIHdzLmhlaWdodCAtIG1fcik7CgkJ
+          CXRoaXMtPnNldFBvc2l0aW9uKG5wKTsKCQl9Cgl9CgoJdm9pZCBjY1RvdWNoRW5kZWQoQ0NUb3Vj
+          aCosIENDRXZlbnQqKSBvdmVycmlkZSB7CgkJaWYgKG1fbW92ZWQpIHsKCQkJTW9kOjpnZXQoKS0+
+          c2V0U2F2ZWRWYWx1ZTxmbG9hdD4oImljb25feCIsIHRoaXMtPmdldFBvc2l0aW9uWCgpKTsKCQkJ
+          TW9kOjpnZXQoKS0+c2V0U2F2ZWRWYWx1ZTxmbG9hdD4oImljb25feSIsIHRoaXMtPmdldFBvc2l0
+          aW9uWSgpKTsKCQl9IGVsc2UgaWYgKG1fb25UYXApIHsKCQkJbV9vblRhcCgpOwoJCX0KCX0KCgl2
+          b2lkIGNjVG91Y2hDYW5jZWxsZWQoQ0NUb3VjaCosIENDRXZlbnQqKSBvdmVycmlkZSB7fQp9OwoK
+          Ly8gPT09PT09PT09PT09PT09PT09PT09INCY0L3RgtC10YDRhNC10LnRgSDRgNC10LTQsNC60YLQ
+          vtGA0LAgPT09PT09PT09PT09PT09PT09PT09CmNsYXNzICRtb2RpZnkoRGVjb3JFZGl0b3JVSSwg
+          RWRpdG9yVUkpIHsKCXN0cnVjdCBGaWVsZHMgewoJCURyYWdJY29uKiBpY29uID0gbnVsbHB0cjsK
+          CQlDQ05vZGUqIHBhbmVsID0gbnVsbHB0cjsKCQlDQ05vZGUqIHN0eWxlUGFnZSA9IG51bGxwdHI7
+          CgkJQ0NOb2RlKiBhaVBhZ2UgPSBudWxscHRyOwoJCUNDTGFiZWxCTUZvbnQqIHN0eWxlTGFiZWwg
+          PSBudWxscHRyOwoJCVRleHRJbnB1dCogaW5wdXQgPSBudWxscHRyOwoJCWJvb2wgb3BlbiA9IGZh
+          bHNlOwoJCXNpemVfdCBzdHlsZSA9IDA7Cgl9OwoKCWJvb2wgaW5pdChMZXZlbEVkaXRvckxheWVy
+          KiBsZWwpIHsKCQlpZiAoIUVkaXRvclVJOjppbml0KGxlbCkpIHJldHVybiBmYWxzZTsKCQlhdXRv
+          IHdzID0gQ0NEaXJlY3Rvcjo6Z2V0KCktPmdldFdpblNpemUoKTsKCQlhdXRvIGYgPSBtX2ZpZWxk
+          cy5zZWxmKCk7CgoJCS8vIC0tLS0g0L/QsNC90LXQu9GMIC0tLS0KCQlmLT5wYW5lbCA9IENDTm9k
+          ZTo6Y3JlYXRlKCk7CgkJZi0+cGFuZWwtPnNldFZpc2libGUoZmFsc2UpOwoJCWF1dG8gYmcgPSBD
+          Q1NjYWxlOVNwcml0ZTo6Y3JlYXRlKCJHSl9zcXVhcmUwMS5wbmciKTsKCQliZy0+c2V0Q29udGVu
+          dFNpemUoeyAxOTAuZiwgMTQwLmYgfSk7CgkJZi0+cGFuZWwtPmFkZENoaWxkKGJnLCAtMSk7CgoJ
+          CS8vINGB0YLRgNCw0L3QuNGG0LAg0YHRgtC40LvQtdC5CgkJZi0+c3R5bGVQYWdlID0gQ0NOb2Rl
+          OjpjcmVhdGUoKTsKCQlhdXRvIHNtID0gQ0NNZW51OjpjcmVhdGUoKTsKCQlzbS0+c2V0UG9zaXRp
+          b24oeyAwLmYsIDAuZiB9KTsKCQlmLT5zdHlsZUxhYmVsID0gQ0NMYWJlbEJNRm9udDo6Y3JlYXRl
+          KFBSRVNFVFNbMF0ubmFtZSwgImJpZ0ZvbnQuZm50Iik7CgkJZi0+c3R5bGVMYWJlbC0+c2V0U2Nh
+          bGUoMC40NWYpOwoJCWYtPnN0eWxlTGFiZWwtPnNldFBvc2l0aW9uKHsgMC5mLCA0Mi5mIH0pOwoJ
+          CWYtPnN0eWxlUGFnZS0+YWRkQ2hpbGQoZi0+c3R5bGVMYWJlbCk7CgoJCWF1dG8gcHJldiA9IEND
+          TWVudUl0ZW1TcHJpdGVFeHRyYTo6Y3JlYXRlKENDU3ByaXRlOjpjcmVhdGVXaXRoU3ByaXRlRnJh
+          bWVOYW1lKCJHSl9hcnJvd18wMV8wMDEucG5nIiksIHRoaXMsIG1lbnVfc2VsZWN0b3IoRGVjb3JF
+          ZGl0b3JVSTo6b25QcmV2KSk7CgkJcHJldi0+c2V0UG9zaXRpb24oeyAtNzIuZiwgNDIuZiB9KTsK
+          CQlzbS0+YWRkQ2hpbGQocHJldik7CgkJYXV0byBuc3AgPSBDQ1Nwcml0ZTo6Y3JlYXRlV2l0aFNw
+          cml0ZUZyYW1lTmFtZSgiR0pfYXJyb3dfMDFfMDAxLnBuZyIpOwoJCW5zcC0+c2V0RmxpcFgodHJ1
+          ZSk7CgkJYXV0byBuZXh0ID0gQ0NNZW51SXRlbVNwcml0ZUV4dHJhOjpjcmVhdGUobnNwLCB0aGlz
+          LCBtZW51X3NlbGVjdG9yKERlY29yRWRpdG9yVUk6Om9uTmV4dCkpOwoJCW5leHQtPnNldFBvc2l0
+          aW9uKHsgNzIuZiwgNDIuZiB9KTsKCQlzbS0+YWRkQ2hpbGQobmV4dCk7CgoJCWF1dG8gYXBwbHkg
+          PSBDQ01lbnVJdGVtU3ByaXRlRXh0cmE6OmNyZWF0ZSgKCQkJQnV0dG9uU3ByaXRlOjpjcmVhdGUo
+          IkRlY29yISIsIDgwLCB0cnVlLCAiZ29sZEZvbnQuZm50IiwgIkdKX2J1dHRvbl8wMS5wbmciLCAz
+          MC5mLCAwLjdmKSwKCQkJdGhpcywgbWVudV9zZWxlY3RvcihEZWNvckVkaXRvclVJOjpvbkFwcGx5
+          UHJlc2V0KSk7CgkJYXBwbHktPnNldFBvc2l0aW9uKHsgMC5mLCA1LmYgfSk7CgkJc20tPmFkZENo
+          aWxkKGFwcGx5KTsKCgkJYXV0byB0b0FJID0gQ0NNZW51SXRlbVNwcml0ZUV4dHJhOjpjcmVhdGUo
+          CgkJCUJ1dHRvblNwcml0ZTo6Y3JlYXRlKCJBSSBwcm9tcHQiLCA4MCwgdHJ1ZSwgImJpZ0ZvbnQu
+          Zm50IiwgIkdKX2J1dHRvbl8wNC5wbmciLCAzMC5mLCAwLjQ1ZiksCgkJCXRoaXMsIG1lbnVfc2Vs
+          ZWN0b3IoRGVjb3JFZGl0b3JVSTo6b25TaG93QUkpKTsKCQl0b0FJLT5zZXRQb3NpdGlvbih7IDAu
+          ZiwgLTQwLmYgfSk7CgkJc20tPmFkZENoaWxkKHRvQUkpOwoJCWYtPnN0eWxlUGFnZS0+YWRkQ2hp
+          bGQoc20pOwoJCWYtPnBhbmVsLT5hZGRDaGlsZChmLT5zdHlsZVBhZ2UpOwoKCQkvLyDRgdGC0YDQ
+          sNC90LjRhtCwIEFJCgkJZi0+YWlQYWdlID0gQ0NOb2RlOjpjcmVhdGUoKTsKCQlmLT5haVBhZ2Ut
+          PnNldFZpc2libGUoZmFsc2UpOwoJCWF1dG8gdGl0bGUgPSBDQ0xhYmVsQk1Gb250OjpjcmVhdGUo
+          ItCe0L/QuNGI0Lgg0YHRgtC40LvRjCIsICJiaWdGb250LmZudCIpOwoJCXRpdGxlLT5zZXRTY2Fs
+          ZSgwLjRmKTsKCQl0aXRsZS0+c2V0UG9zaXRpb24oeyAwLmYsIDU1LmYgfSk7CgkJZi0+YWlQYWdl
+          LT5hZGRDaGlsZCh0aXRsZSk7CgkJZi0+aW5wdXQgPSBUZXh0SW5wdXQ6OmNyZWF0ZSgxNjAuZiwg
+          ImhlbGwsIHJ1c3Qgc3BhY2UsIGljZS4uLiIsICJjaGF0Rm9udC5mbnQiKTsKCQlmLT5pbnB1dC0+
+          c2V0UG9zaXRpb24oeyAwLmYsIDIyLmYgfSk7CgkJZi0+YWlQYWdlLT5hZGRDaGlsZChmLT5pbnB1
+          dCk7CgkJYXV0byBhbSA9IENDTWVudTo6Y3JlYXRlKCk7CgkJYW0tPnNldFBvc2l0aW9uKHsgMC5m
+          LCAwLmYgfSk7CgkJYXV0byBnZW4gPSBDQ01lbnVJdGVtU3ByaXRlRXh0cmE6OmNyZWF0ZSgKCQkJ
+          QnV0dG9uU3ByaXRlOjpjcmVhdGUoIkdlbmVyYXRlIiwgODAsIHRydWUsICJnb2xkRm9udC5mbnQi
+          LCAiR0pfYnV0dG9uXzAxLnBuZyIsIDMwLmYsIDAuNmYpLAoJCQl0aGlzLCBtZW51X3NlbGVjdG9y
+          KERlY29yRWRpdG9yVUk6Om9uR2VuZXJhdGVBSSkpOwoJCWdlbi0+c2V0UG9zaXRpb24oeyAwLmYs
+          IC0xNS5mIH0pOwoJCWFtLT5hZGRDaGlsZChnZW4pOwoJCWF1dG8gYmFjayA9IENDTWVudUl0ZW1T
+          cHJpdGVFeHRyYTo6Y3JlYXRlKAoJCQlCdXR0b25TcHJpdGU6OmNyZWF0ZSgiQmFjayIsIDUwLCB0
+          cnVlLCAiYmlnRm9udC5mbnQiLCAiR0pfYnV0dG9uXzA0LnBuZyIsIDI2LmYsIDAuNGYpLAoJCQl0
+          aGlzLCBtZW51X3NlbGVjdG9yKERlY29yRWRpdG9yVUk6Om9uU2hvd1N0eWxlcykpOwoJCWJhY2st
+          PnNldFBvc2l0aW9uKHsgMC5mLCAtNDguZiB9KTsKCQlhbS0+YWRkQ2hpbGQoYmFjayk7CgkJZi0+
+          YWlQYWdlLT5hZGRDaGlsZChhbSk7CgkJZi0+cGFuZWwtPmFkZENoaWxkKGYtPmFpUGFnZSk7CgkJ
+          dGhpcy0+YWRkQ2hpbGQoZi0+cGFuZWwsIDIwMCk7CgoJCS8vIC0tLS0g0LjQutC+0L3QutCwIC0t
+          LS0KCQlmLT5pY29uID0gRHJhZ0ljb246OmNyZWF0ZShbdGhpc10oKSB7IHRoaXMtPnRvZ2dsZVBh
+          bmVsKCk7IH0pOwoJCWZsb2F0IGl4ID0gTW9kOjpnZXQoKS0+Z2V0U2F2ZWRWYWx1ZTxmbG9hdD4o
+          Imljb25feCIsIHdzLndpZHRoIC0gNDAuZik7CgkJZmxvYXQgaXkgPSBNb2Q6OmdldCgpLT5nZXRT
+          YXZlZFZhbHVlPGZsb2F0PigiaWNvbl95Iiwgd3MuaGVpZ2h0IC0gNjAuZik7CgkJZi0+aWNvbi0+
+          c2V0UG9zaXRpb24oeyBpeCwgaXkgfSk7CgkJdGhpcy0+YWRkQ2hpbGQoZi0+aWNvbiwgMjAxKTsK
+          CQlyZXR1cm4gdHJ1ZTsKCX0KCgl2b2lkIHRvZ2dsZVBhbmVsKCkgewoJCWF1dG8gZiA9IG1fZmll
+          bGRzLnNlbGYoKTsKCQlmLT5vcGVuID0gIWYtPm9wZW47CgkJYXV0byB3cyA9IENDRGlyZWN0b3I6
+          OmdldCgpLT5nZXRXaW5TaXplKCk7CgkJYXV0byBpcCA9IGYtPmljb24tPmdldFBvc2l0aW9uKCk7
+          CgkJZmxvYXQgcHggPSBzdGQ6OmNsYW1wKGlwLnggLSAxMTAuZiwgMTAwLmYsIHdzLndpZHRoIC0g
+          MTAwLmYpOwoJCWZsb2F0IHB5ID0gc3RkOjpjbGFtcChpcC55IC0gMjAuZiwgODAuZiwgd3MuaGVp
+          Z2h0IC0gODAuZik7CgkJZi0+cGFuZWwtPnNldFBvc2l0aW9uKHsgcHgsIHB5IH0pOwoJCWYtPnBh
+          bmVsLT5zZXRWaXNpYmxlKGYtPm9wZW4pOwoJfQoKCXZvaWQgb25TaG93QUkoQ0NPYmplY3QqKSB7
+          CgkJbV9maWVsZHMtPnN0eWxlUGFnZS0+c2V0VmlzaWJsZShmYWxzZSk7CgkJbV9maWVsZHMtPmFp
+          UGFnZS0+c2V0VmlzaWJsZSh0cnVlKTsKCX0KCXZvaWQgb25TaG93U3R5bGVzKENDT2JqZWN0Kikg
+          ewoJCW1fZmllbGRzLT5haVBhZ2UtPnNldFZpc2libGUoZmFsc2UpOwoJCW1fZmllbGRzLT5zdHls
+          ZVBhZ2UtPnNldFZpc2libGUodHJ1ZSk7Cgl9CgoJdm9pZCBjaGFuZ2VTdHlsZShpbnQgZCkgewoJ
+          CWF1dG8gZiA9IG1fZmllbGRzLnNlbGYoKTsKCQlmLT5zdHlsZSA9IChmLT5zdHlsZSArIFBSRVNF
+          VF9DT1VOVCArIGQpICUgUFJFU0VUX0NPVU5UOwoJCWYtPnN0eWxlTGFiZWwtPnNldFN0cmluZyhQ
+          UkVTRVRTW2YtPnN0eWxlXS5uYW1lKTsKCX0KCXZvaWQgb25QcmV2KENDT2JqZWN0KikgeyBjaGFu
+          Z2VTdHlsZSgtMSk7IH0KCXZvaWQgb25OZXh0KENDT2JqZWN0KikgeyBjaGFuZ2VTdHlsZSgxKTsg
+          fQoKCXZvaWQgcnVuRGVjb3IoUGFyYW1zIGNvbnN0JiBwKSB7CgkJYXV0byBzZWxlY3RlZCA9IHRo
+          aXMtPmdldFNlbGVjdGVkT2JqZWN0cygpOwoJCWlmICghc2VsZWN0ZWQgfHwgc2VsZWN0ZWQtPmNv
+          dW50KCkgPT0gMCkgewoJCQlGTEFsZXJ0TGF5ZXI6OmNyZWF0ZSgiUXVpY2sgRGVjb3IiLCAi0KHQ
+          vdCw0YfQsNC70LAg0LLRi9C00LXQu9C4INC+0LHRitC10LrRgtGLISIsICJPSyIpLT5zaG93KCk7
+          CgkJCXJldHVybjsKCQl9CgkJYXV0byBzZWwgPSBDQ0FycmF5OjpjcmVhdGVXaXRoQXJyYXkoc2Vs
+          ZWN0ZWQpOwoJCWF1dG8gY3JlYXRlZCA9IENDQXJyYXk6OmNyZWF0ZSgpOwoJCWdlbmVyYXRlKG1f
+          ZWRpdG9yTGF5ZXIsIHNlbCwgcCwgY3JlYXRlZCk7CgkJaWYgKGNyZWF0ZWQtPmNvdW50KCkgPiAw
+          KSB0aGlzLT5zZWxlY3RPYmplY3RzKGNyZWF0ZWQsIGZhbHNlKTsKCX0KCgl2b2lkIG9uQXBwbHlQ
+          cmVzZXQoQ0NPYmplY3QqKSB7CgkJcnVuRGVjb3IoZnJvbVByZXNldChQUkVTRVRTW21fZmllbGRz
+          LT5zdHlsZV0pKTsKCX0KCgl2b2lkIG9uR2VuZXJhdGVBSShDQ09iamVjdCopIHsKCQlydW5EZWNv
+          cihwYXJzZVByb21wdChtX2ZpZWxkcy0+aW5wdXQtPmdldFN0cmluZygpKSk7Cgl9Cn07Cg==
+          EOF_B64
+          echo "bb2a5d9bf0373ccf253d76f22c2c71712558f970414a7662146b3cd23b153dea  src/main.cpp" | sha256sum -c - || { echo "ФАЙЛ ПОВРЕЖДЁН ПРИ ВСТАВКЕ: src/main.cpp"; exit 1; }
+      - uses: geode-sdk/build-geode-mod@main
+        with:
+          target: ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quickdecor-${{ matrix.target }}
+          path: |
+            build/*.geode
+            **/*.geode
