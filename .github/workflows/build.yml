@@ -1,4 +1,4 @@
-name: Build All Platforms
+name: Build Quick Decor
 on:
   push:
   workflow_dispatch:
@@ -8,12 +8,10 @@ jobs:
       fail-fast: false
       matrix:
         config:
-          - { name: Android64, os: ubuntu-latest, target: Android64 }
-          - { name: Android32, os: ubuntu-latest, target: Android32 }
-          - { name: Windows, os: windows-latest }
-          - { name: macOS, os: macos-latest }
+          - { name: Android64, target: Android64 }
+          - { name: Android32, target: Android32 }
     name: ${{ matrix.config.name }}
-    runs-on: ${{ matrix.config.os }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Create mod files
@@ -66,28 +64,34 @@ jobs:
           using namespace geode::prelude;
 
           // ===================== Параметры генерации =====================
-          struct Params {
-          	ccColor3B c[4];
-          	bool frame = true, diamond = true, dots = true, stars = false, cross = false;
-          	float density = 1.f;
+          enum : int {
+          	F_FRAME = 1, F_DIAMOND = 2, F_DOTS = 4, F_STARS = 8, F_CROSS = 16,
+          	F_DOUBLE = 32, F_BRACKET = 64, F_STRIPES = 128, F_SPARKLE = 256
           };
 
-          struct Preset { const char* name; ccColor3B c[4]; bool frame, diamond, dots, stars, cross; };
+          struct Params {
+          	ccColor3B c[4];
+          	int flags = F_FRAME | F_DIAMOND | F_DOTS;
+          	float density = 1.f;
+          	bool f(int m) const { return (flags & m) != 0; }
+          };
+
+          struct Preset { const char* name; ccColor3B c[4]; int flags; };
 
           static const Preset PRESETS[] = {
-          	{ "Hell",        { {110,10,10},  {215,30,10},  {255,110,0},  {255,210,70} }, true, true, true,  false, false },
-          	{ "Rusty Space", { {150,75,30},  {195,95,35},  {70,40,25},   {190,205,255} }, true, true, true, true,  true  },
-          	{ "Ice",         { {120,200,255},{200,240,255},{60,120,200}, {255,255,255} }, true, true, false, true,  false },
-          	{ "Toxic",       { {40,160,40},  {120,255,60}, {20,80,30},   {230,255,120} }, true, false, true, false, true  },
-          	{ "Candy",       { {255,90,170}, {255,170,220},{140,60,200}, {255,255,255} }, true, true, true,  false, false },
-          	{ "Amethyst",    { {110,50,190}, {170,110,255},{50,20,100},  {230,200,255} }, true, true, false, true,  true  },
+          	{ "Hell",        { {110,10,10},  {215,30,10},  {255,110,0},  {255,210,70} },  F_FRAME | F_DOUBLE | F_CROSS | F_DOTS | F_SPARKLE },
+          	{ "Rusty Space", { {150,75,30},  {195,95,35},  {70,40,25},   {190,205,255} }, F_FRAME | F_BRACKET | F_DOTS | F_STARS | F_DIAMOND },
+          	{ "Ice",         { {120,200,255},{200,240,255},{60,120,200}, {255,255,255} }, F_FRAME | F_DIAMOND | F_SPARKLE | F_STARS },
+          	{ "Toxic",       { {40,160,40},  {120,255,60}, {20,80,30},   {230,255,120} }, F_FRAME | F_STRIPES | F_DOTS | F_CROSS },
+          	{ "Candy",       { {255,90,170}, {255,170,220},{140,60,200}, {255,255,255} }, F_FRAME | F_DOUBLE | F_STRIPES | F_DIAMOND },
+          	{ "Amethyst",    { {110,50,190}, {170,110,255},{50,20,100},  {230,200,255} }, F_FRAME | F_BRACKET | F_DIAMOND | F_SPARKLE | F_CROSS },
           };
           static const size_t PRESET_COUNT = sizeof(PRESETS) / sizeof(PRESETS[0]);
 
           static Params fromPreset(Preset const& p) {
           	Params r;
           	for (int i = 0; i < 4; i++) r.c[i] = p.c[i];
-          	r.frame = p.frame; r.diamond = p.diamond; r.dots = p.dots; r.stars = p.stars; r.cross = p.cross;
+          	r.flags = p.flags;
           	return r;
           }
 
@@ -136,14 +140,17 @@ jobs:
           	}
 
           	// формы
-          	bool fr = has(t, { "frame", "outline", "рамк", "контур" });
-          	bool di = has(t, { "diamond", "ромб", "crystal", "кристалл" });
-          	bool dt = has(t, { "dot", "rivet", "точк", "заклеп" });
-          	bool st = has(t, { "star", "звезд", "звёзд", "space", "космос" });
-          	bool cr = has(t, { "cross", "крест", "линии", "lines" });
-          	if (fr || di || dt || st || cr) {
-          		p.frame = fr; p.diamond = di; p.dots = dt; p.stars = st; p.cross = cr;
-          	}
+          	int fl = 0;
+          	if (has(t, { "frame", "outline", "рамк", "контур" })) fl |= F_FRAME;
+          	if (has(t, { "diamond", "ромб", "crystal", "кристалл", "gem", "самоцвет" })) fl |= F_DIAMOND;
+          	if (has(t, { "dot", "rivet", "точк", "заклеп" })) fl |= F_DOTS;
+          	if (has(t, { "star", "звезд", "звёзд", "space", "космос" })) fl |= F_STARS;
+          	if (has(t, { "cross", "крест", "линии", "lines" })) fl |= F_CROSS;
+          	if (has(t, { "double", "двойн" })) fl |= F_DOUBLE;
+          	if (has(t, { "bracket", "угол", "углы" })) fl |= F_BRACKET;
+          	if (has(t, { "stripe", "полос", "штрих" })) fl |= F_STRIPES;
+          	if (has(t, { "sparkle", "искр", "блеск", "свеч", "glow" })) fl |= F_SPARKLE;
+          	if (fl) p.flags = fl;
 
           	// плотность
           	if (has(t, { "много", "lot", "dense", "густ", "богат" })) p.density = 1.f;
@@ -181,6 +188,20 @@ jobs:
           	put(l, out, mid, len / 30.f, thick / 30.f, ang, ch);
           }
 
+          static void gemOutline(LevelEditorLayer* l, CCArray* out, float cx, float cy, float r, int ch) {
+          	line(l, out, { cx, cy + r }, { cx + r, cy }, 1.4f, ch);
+          	line(l, out, { cx + r, cy }, { cx, cy - r }, 1.4f, ch);
+          	line(l, out, { cx, cy - r }, { cx - r, cy }, 1.4f, ch);
+          	line(l, out, { cx - r, cy }, { cx, cy + r }, 1.4f, ch);
+          }
+
+          static void sparkle(LevelEditorLayer* l, CCArray* out, CCPoint c, float len, int ch) {
+          	// четырёхконечная блестящая звёздочка из двух тонких линий
+          	line(l, out, { c.x - len, c.y }, { c.x + len, c.y }, 1.1f, ch);
+          	line(l, out, { c.x, c.y - len }, { c.x, c.y + len }, 1.1f, ch);
+          	put(l, out, c, 0.07f, 0.07f, 45.f, 904);
+          }
+
           static void decorateSolid(LevelEditorLayer* l, CCArray* out, CCRect b, Params const& p) {
           	float w = b.size.width, h = b.size.height, m = std::min(w, h);
           	float cx = b.getMidX(), cy = b.getMidY();
@@ -188,41 +209,66 @@ jobs:
           	float x0 = b.getMinX() + inset, x1 = b.getMaxX() - inset;
           	float y0 = b.getMinY() + inset, y1 = b.getMaxY() - inset;
 
-          	if (p.frame && m > 10.f) {
+          	if (p.f(F_FRAME) && m > 10.f) {
           		line(l, out, { x0, y1 }, { x1, y1 }, 1.8f, 901);
           		line(l, out, { x0, y0 }, { x1, y0 }, 1.8f, 901);
           		line(l, out, { x0, y0 }, { x0, y1 }, 1.8f, 901);
           		line(l, out, { x1, y0 }, { x1, y1 }, 1.8f, 901);
           	}
-          	if (p.diamond) {
-          		float s = m * 0.0141f;
-          		put(l, out, { cx, cy }, s, s, 45.f, 902);
-          		put(l, out, { cx, cy }, s * 0.5f, s * 0.5f, 45.f, 904);
+          	if (p.f(F_DOUBLE) && m > 16.f) {
+          		float i2 = inset + 3.f;
+          		float ax0 = b.getMinX() + i2, ax1 = b.getMaxX() - i2, ay0 = b.getMinY() + i2, ay1 = b.getMaxY() - i2;
+          		line(l, out, { ax0, ay1 }, { ax1, ay1 }, 1.0f, 902);
+          		line(l, out, { ax0, ay0 }, { ax1, ay0 }, 1.0f, 902);
+          		line(l, out, { ax0, ay0 }, { ax0, ay1 }, 1.0f, 902);
+          		line(l, out, { ax1, ay0 }, { ax1, ay1 }, 1.0f, 902);
           	}
-          	if (p.dots && m > 10.f) {
+          	if (p.f(F_BRACKET) && m > 10.f) {
+          		float o = inset - 2.5f, len = std::min(8.f, m * 0.3f);
+          		float bx0 = b.getMinX() + o, bx1 = b.getMaxX() - o, by0 = b.getMinY() + o, by1 = b.getMaxY() - o;
+          		line(l, out, { bx0, by0 }, { bx0 + len, by0 }, 2.2f, 902);
+          		line(l, out, { bx0, by0 }, { bx0, by0 + len }, 2.2f, 902);
+          		line(l, out, { bx1, by0 }, { bx1 - len, by0 }, 2.2f, 902);
+          		line(l, out, { bx1, by0 }, { bx1, by0 + len }, 2.2f, 902);
+          		line(l, out, { bx0, by1 }, { bx0 + len, by1 }, 2.2f, 902);
+          		line(l, out, { bx0, by1 }, { bx0, by1 - len }, 2.2f, 902);
+          		line(l, out, { bx1, by1 }, { bx1 - len, by1 }, 2.2f, 902);
+          		line(l, out, { bx1, by1 }, { bx1, by1 - len }, 2.2f, 902);
+          	}
+          	if (p.f(F_STRIPES) && m > 14.f) {
+          		// диагональная штриховка в углу, как у Candy
+          		for (float k = 5.f; k <= m * 0.55f; k += 4.5f) {
+          			line(l, out, { x1 - k, y0 }, { x1, y0 + k }, 1.1f, 903);
+          		}
+          	}
+          	if (p.f(F_DIAMOND)) {
+          		float r = m * 0.3f;
+          		gemOutline(l, out, cx, cy, r, 902);
+          		float s = m * 0.0141f * 0.55f;
+          		put(l, out, { cx, cy }, s, s, 45.f, 904);
+          	}
+          	if (p.f(F_DOTS) && m > 10.f) {
           		float s = 0.07f;
           		put(l, out, { x0 + 2.f, y0 + 2.f }, s, s, 45.f, 903);
           		put(l, out, { x1 - 2.f, y0 + 2.f }, s, s, 45.f, 903);
           		put(l, out, { x0 + 2.f, y1 - 2.f }, s, s, 45.f, 903);
           		put(l, out, { x1 - 2.f, y1 - 2.f }, s, s, 45.f, 903);
           	}
-          	if (p.cross && m > 10.f) {
-          		line(l, out, { x0 + 3.f, cy }, { x1 - 3.f, cy }, 1.2f, 903);
-          		line(l, out, { cx, y0 + 3.f }, { cx, y1 - 3.f }, 1.2f, 903);
+          	if (p.f(F_CROSS) && m > 10.f) {
+          		line(l, out, { x0 + 3.f, cy }, { x1 - 3.f, cy }, 1.0f, 903);
+          		line(l, out, { cx, y0 + 3.f }, { cx, y1 - 3.f }, 1.0f, 903);
           	}
           }
 
           static void decorateHazard(LevelEditorLayer* l, CCArray* out, CCRect b, Params const& p) {
-          	// декор внутри шипа: ось и ромб по центру
+          	// декор внутри шипа: ось, маленький кристалл по центру
           	float h = b.size.height, w = b.size.width;
           	float cx = b.getMidX(), cy = b.getMidY();
           	float m = std::min(w, h);
-          	if (p.frame || p.cross) line(l, out, { cx, b.getMinY() + 2.f }, { cx, b.getMaxY() - 3.f }, 1.4f, 901);
-          	if (p.diamond || p.dots) {
-          		float s = m * 0.012f;
-          		put(l, out, { cx, cy - h * 0.08f }, s, s, 45.f, 902);
-          		put(l, out, { cx, cy - h * 0.08f }, s * 0.45f, s * 0.45f, 45.f, 904);
-          	}
+          	if (p.f(F_FRAME) || p.f(F_CROSS)) line(l, out, { cx, b.getMinY() + 2.f }, { cx, b.getMaxY() - 3.f }, 1.4f, 901);
+          	gemOutline(l, out, cx, cy - h * 0.08f, m * 0.18f, 902);
+          	float s = m * 0.012f * 0.5f;
+          	put(l, out, { cx, cy - h * 0.08f }, s, s, 45.f, 904);
           }
 
           static void scatterStars(LevelEditorLayer* l, CCArray* out, CCRect b, Params const& p) {
@@ -230,8 +276,12 @@ jobs:
           	for (int i = 0; i < n; i++) {
           		CCPoint pt = { Rr(b.getMinX() - 70.f, b.getMaxX() + 70.f), Rr(b.getMinY() - 70.f, b.getMaxY() + 90.f) };
           		if (b.containsPoint(pt)) continue;
-          		float s = Rr(0.05f, 0.1f);
-          		put(l, out, pt, s, s, 45.f, 904);
+          		if (p.f(F_SPARKLE) && R() < 0.6f) {
+          			sparkle(l, out, pt, Rr(4.f, 9.f), 904);
+          		} else {
+          			float s = Rr(0.05f, 0.1f);
+          			put(l, out, pt, s, s, 45.f, 904);
+          		}
           	}
           }
 
@@ -247,7 +297,7 @@ jobs:
           		auto b = obj->boundingBox();
           		if (obj->m_objectType == GameObjectType::Hazard) decorateHazard(l, out, b, p);
           		else decorateSolid(l, out, b, p);
-          		if (p.stars) scatterStars(l, out, b, p);
+          		if (p.f(F_STARS) || p.f(F_SPARKLE)) scatterStars(l, out, b, p);
           		if (out->count() > 4000) break;
           	}
           	return out->count();
@@ -384,67 +434,4 @@ jobs:
           		auto title = CCLabelBMFont::create("Опиши стиль", "bigFont.fnt");
           		title->setScale(0.4f);
           		title->setPosition({ 0.f, 55.f });
-          		f->aiPage->addChild(title);
-          		f->input = TextInput::create(160.f, "hell, rust space, ice...", "chatFont.fnt");
-          		f->input->setPosition({ 0.f, 22.f });
-          		f->aiPage->addChild(f->input);
-          		auto am = CCMenu::create();
-          		am->setPosition({ 0.f, 0.f });
-          		auto gen = CCMenuItemSpriteExtra::create(
-          			ButtonSprite::create("Generate", 80, true, "goldFont.fnt", "GJ_button_01.png", 30.f, 0.6f),
-          			this, menu_selector(DecorEditorUI::onGenerateAI));
-          		gen->setPosition({ 0.f, -15.f });
-          		am->addChild(gen);
-          		auto back = CCMenuItemSpriteExtra::create(
-          			ButtonSprite::create("Back", 50, true, "bigFont.fnt", "GJ_button_04.png", 26.f, 0.4f),
-          			this, menu_selector(DecorEditorUI::onShowStyles));
-          		back->setPosition({ 0.f, -48.f });
-          		am->addChild(back);
-          		f->aiPage->addChild(am);
-          		f->panel->addChild(f->aiPage);
-          		this->addChild(f->panel, 200);
-
-          		// ---- иконка ----
-          		f->icon = DragIcon::create([this]() { this->togglePanel(); });
-          		float ix = Mod::get()->getSavedValue<float>("icon_x", ws.width - 40.f);
-          		float iy = Mod::get()->getSavedValue<float>("icon_y", ws.height - 60.f);
-          		f->icon->setPosition({ ix, iy });
-          		this->addChild(f->icon, 201);
-          		return true;
-          	}
-
-          	void togglePanel() {
-          		auto f = m_fields.self();
-          		f->open = !f->open;
-          		auto ws = CCDirector::get()->getWinSize();
-          		auto ip = f->icon->getPosition();
-          		float px = std::clamp(ip.x - 110.f, 100.f, ws.width - 100.f);
-          		float py = std::clamp(ip.y - 20.f, 80.f, ws.height - 80.f);
-          		f->panel->setPosition({ px, py });
-          		f->panel->setVisible(f->open);
-          	}
-
-          	void onShowAI(CCObject*) {
-          		m_fields->stylePage->setVisible(false);
-          		m_fields->aiPage->setVisible(true);
-          	}
-          	void onShowStyles(CCObject*) {
-          		m_fields->aiPage->setVisible(false);
-          		m_fields->stylePage->setVisible(true);
-          	}
-
-          	void changeStyle(int d) {
-          		auto f = m_fields.self();
-          		f->style = (f->style + PRESET_COUNT + d) % PRESET_COUNT;
-          		f->styleLabel->setString(PRESETS[f->style].name);
-          	}
-          	void onPrev(CCObject*) { changeStyle(-1); }
-          	void onNext(CCObject*) { changeStyle(1); }
-
-          	void runDecor(Params const& p) {
-          		auto selected = this->getSelectedObjects();
-          		if (!selected || selected->count() == 0) {
-          			FLAlertLayer::create("Quick Decor", "Сначала выдели объекты!", "OK")->show();
-          			return;
-          		}
-       
+          		f->aiPage->a
